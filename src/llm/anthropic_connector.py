@@ -24,14 +24,18 @@ class AnthropicConnector:
     REFUSAL_FALLBACK_MODEL_PREFIXES = ('claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5')
     REFUSAL_FALLBACK_BETA = 'server-side-fallback-2026-07-01'
     FIRST_MESSAGE_PLACEHOLDER = '(The conversation begins.)'
+    # Only the latest turn that called tools is ever continued. A few are kept for conversations that run at the same time
+    REMEMBERED_TOOL_TURNS = 5
 
     def __init__(self, api_key: str | None, timeout: float = 60.0, max_retries: int = 2) -> None:
         self.__api_key = api_key
         self.__timeout = timeout
         self.__max_retries = max_retries
-        # The unmodified content of assistant turns that called tools (including their thinking blocks), by the id of their first tool call.
-        # Claude requires these blocks to be passed back unchanged while the results of the tools are being returned
-        self.__tool_turns: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
+        # Assistant turns that called tools, by the id of their first tool call: their unmodified content (including thinking blocks)
+        # and the system prompt, tools and messages of the request that produced them.
+        # A thinking block is only accepted in the conversation it was made in, so the request that returns the results of the tools
+        # has to start with exactly that system prompt, those tools and those messages
+        self.__tool_turns: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
     @staticmethod
     def is_applicable(base_url: str) -> bool:
@@ -45,18 +49,47 @@ class AnthropicConnector:
         import anthropic
 
         request = self.build_request(model, openai_messages, request_params, tools, caching_enabled)
+        final_message = None
         async with anthropic.AsyncAnthropic(api_key=self.__api_key, timeout=self.__timeout, max_retries=self.__max_retries) as client:
-            async with self.__get_messages_api(client, request).stream(**request) as stream:
-                async for text in stream.text_stream:
-                    if text:
-                        yield ("content", text)
-                final_message = await stream.get_final_message()
+            while final_message is None:
+                try:
+                    async with self.__get_messages_api(client, request).stream(**request) as stream:
+                        async for text in stream.text_stream:
+                            if text:
+                                yield ("content", text)
+                        final_message = await stream.get_final_message()
+                except anthropic.BadRequestError as e:
+                    # Claude rejects thinking blocks it does not recognize before it writes anything, so the request can be sent again
+                    if not self.is_thinking_block_error(e) or not self.remove_thinking_blocks(request):
+                        raise
+                    logger.warning('Claude did not accept its earlier reasoning for this response. Asking again without it')
 
         self.__log_usage(final_message)
         self.__warn_about_stop_reason(final_message)
-        tool_calls = self.__get_tool_calls(final_message)
+        tool_calls = self.__get_tool_calls(final_message, request)
         if tool_calls:
             yield ("tool_calls", tool_calls)
+
+    @staticmethod
+    def is_thinking_block_error(error: Exception) -> bool:
+        text = str(error).lower()
+        return 'thinking' in text and ('signature' in text or 'block' in text)
+
+    @staticmethod
+    def remove_thinking_blocks(request: dict[str, Any]) -> bool:
+        """Removes Claude's reasoning from the messages of a request. Returns whether there was any"""
+        removed = False
+        messages: list[dict[str, Any]] = []
+        for message in request.get('messages', []):
+            content = message.get('content')
+            if message.get('role') == 'assistant' and isinstance(content, list):
+                kept = [block for block in content if block.get('type') not in ('thinking', 'redacted_thinking')]
+                if len(kept) != len(content):
+                    removed = True
+                    message = {**message, 'content': kept}
+            messages.append(message)
+        request['messages'] = messages
+        return removed
 
     def complete(self, model: str, openai_messages: list[dict[str, Any]], request_params: dict[str, Any] | None, caching_enabled: bool) -> str | None:
         """Returns the full text of a response (used for eg conversation summaries)"""
@@ -81,7 +114,8 @@ class AnthropicConnector:
         """Builds the arguments of a Claude Messages API request out of an OpenAI style request"""
         params = dict(request_params or {})
         model = model.split('/')[-1] # allow OpenRouter style names (eg "anthropic/claude-haiku-5-5")
-        system_text, messages = self.convert_messages(openai_messages)
+        system_text, messages, tool_turn_position = self.__convert(openai_messages)
+        tool_turn = self.__get_pending_tool_turn(openai_messages) if tool_turn_position is not None else None
 
         try:
             response_tokens = int(params.get('max_tokens', self.DEFAULT_MAX_TOKENS))
@@ -120,6 +154,18 @@ class AnthropicConnector:
         if claude_tools:
             request['tools'] = claude_tools
 
+        if tool_turn and tool_turn.get('model') == model:
+            # The results of tools are being returned: continue the request that called them, exactly as it was sent.
+            # What changed since then (eg the tools having been taken away to get a spoken response) would make Claude reject the turn
+            request['messages'] = list(tool_turn['messages']) + messages[tool_turn_position:]
+            for key in ('system', 'tools'):
+                if key in tool_turn:
+                    request[key] = tool_turn[key]
+                else:
+                    request.pop(key, None)
+            if not claude_tools and 'tools' in request:
+                request['tool_choice'] = {'type': 'none'} # the tools stay listed, but this response has to be spoken
+
         if params.get('refusal_fallback', True) and model.startswith(self.REFUSAL_FALLBACK_MODEL_PREFIXES):
             request['betas'] = [self.REFUSAL_FALLBACK_BETA]
             request['fallbacks'] = 'default'
@@ -132,9 +178,15 @@ class AnthropicConnector:
 
     def convert_messages(self, openai_messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
         """Converts OpenAI style messages into the system prompt and the messages of a Claude request"""
+        system_text, messages, _ = self.__convert(openai_messages)
+        return system_text, messages
+
+    def __convert(self, openai_messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]], int | None]:
+        """Like convert_messages, and also returns where in the messages the turn is whose tool calls are being answered (if it could be passed back unchanged)"""
         system_parts: list[str] = []
         messages: list[dict[str, Any]] = []
         last_tool_turn_index = self.__get_index_of_pending_tool_turn(openai_messages)
+        tool_turn_position: int | None = None
 
         for index, message in enumerate(openai_messages):
             role = message.get('role')
@@ -154,8 +206,11 @@ class AnthropicConnector:
                     'content': self.__get_text(content) or 'Done.',
                 }])
             elif role == 'assistant':
-                blocks = self.__convert_assistant_message(message, replay_original=(index == last_tool_turn_index))
+                original_blocks = self.__get_original_blocks(message) if index == last_tool_turn_index else None
+                blocks = original_blocks or self.__convert_assistant_message(message)
                 if blocks:
+                    if original_blocks:
+                        tool_turn_position = len(messages)
                     messages.append({'role': 'assistant', 'content': blocks})
             else:
                 blocks = self.__convert_content(content)
@@ -165,7 +220,9 @@ class AnthropicConnector:
         # Claude expects the conversation to start with a user message (which eg conversations between NPCs do not)
         if not messages or messages[0]['role'] != 'user':
             messages.insert(0, {'role': 'user', 'content': [{'type': 'text', 'text': self.FIRST_MESSAGE_PLACEHOLDER}]})
-        return '\n\n'.join(system_parts), messages
+            if tool_turn_position is not None:
+                tool_turn_position += 1
+        return '\n\n'.join(system_parts), messages, tool_turn_position
 
     @staticmethod
     def __append(messages: list[dict[str, Any]], role: str, blocks: list[dict[str, Any]]) -> None:
@@ -188,13 +245,20 @@ class AnthropicConnector:
             return None
         return None
 
-    def __convert_assistant_message(self, message: dict[str, Any], replay_original: bool) -> list[dict[str, Any]]:
+    def __get_tool_turn(self, message: dict[str, Any]) -> dict[str, Any] | None:
         tool_calls = message.get('tool_calls') or []
-        if replay_original and tool_calls:
-            original_blocks = self.__tool_turns.get(str(tool_calls[0].get('id', '')))
-            if original_blocks:
-                return [dict(block) for block in original_blocks]
+        return self.__tool_turns.get(str(tool_calls[0].get('id', ''))) if tool_calls else None
 
+    def __get_pending_tool_turn(self, openai_messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+        index = self.__get_index_of_pending_tool_turn(openai_messages)
+        return self.__get_tool_turn(openai_messages[index]) if index is not None else None
+
+    def __get_original_blocks(self, message: dict[str, Any]) -> list[dict[str, Any]] | None:
+        tool_turn = self.__get_tool_turn(message)
+        return [dict(block) for block in tool_turn['blocks']] if tool_turn else None
+
+    def __convert_assistant_message(self, message: dict[str, Any]) -> list[dict[str, Any]]:
+        tool_calls = message.get('tool_calls') or []
         blocks: list[dict[str, Any]] = []
         text = self.__get_text(message.get('content'))
         if text.strip():
@@ -262,7 +326,7 @@ class AnthropicConnector:
             })
         return claude_tools
 
-    def __get_tool_calls(self, message) -> list[dict[str, Any]]:
+    def __get_tool_calls(self, message, request: dict[str, Any]) -> list[dict[str, Any]]:
         """Returns the tools Claude wants to call in the OpenAI format, and remembers the turn so that it can be passed back unchanged"""
         tool_calls: list[dict[str, Any]] = []
         for block in message.content:
@@ -273,8 +337,16 @@ class AnthropicConnector:
                     'function': {'name': block.name, 'arguments': json.dumps(block.input or {})},
                 })
         if tool_calls:
-            self.__tool_turns[tool_calls[0]['id']] = [block.model_dump(exclude_none=True) for block in message.content]
-            while len(self.__tool_turns) > 20:
+            tool_turn: dict[str, Any] = {
+                'blocks': [block.model_dump(exclude_none=True) for block in message.content],
+                'model': request.get('model'),
+                'messages': list(request.get('messages', [])),
+            }
+            for key in ('system', 'tools'):
+                if key in request:
+                    tool_turn[key] = request[key]
+            self.__tool_turns[tool_calls[0]['id']] = tool_turn
+            while len(self.__tool_turns) > self.REMEMBERED_TOOL_TURNS:
                 self.__tool_turns.popitem(last=False)
         return tool_calls
 
