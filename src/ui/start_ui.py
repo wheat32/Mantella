@@ -6,7 +6,7 @@ import webbrowser
 import gradio as gr
 from src.config.config_loader import ConfigLoader
 from src.http.routes.routeable import routeable
-from src.ui.settings_ui_constructor import SettingsUIConstructor
+from src.ui.settings_ui_constructor import SettingsUIConstructor, DUAL_LIST_JS
 from src.ui.log_buffer import get_log_buffer, get_console_log_file
 from src.ui.memory_editor import MemoryEditor
 from src.ui import process_control
@@ -36,7 +36,7 @@ class StartUI(routeable):
                                                    ]})
 
     def create_main_block(self) -> gr.Blocks:
-        with gr.Blocks(title="Mantella", fill_height=True, analytics_enabled=False, theme= self.__get_theme(), css=self.__load_css(), js=self.CONSOLE_JS) as main_block:
+        with gr.Blocks(title="Mantella", fill_height=True, analytics_enabled=False, theme= self.__get_theme(), css=self.__load_css(), js=self.get_page_js()) as main_block:
             prerelease_label = utils.get_prerelease_label()
             if prerelease_label:
                 gr.HTML(self.get_prerelease_banner_html(utils.get_version(), prerelease_label))
@@ -175,6 +175,11 @@ class StartUI(routeable):
     @staticmethod
     def is_console_open_by_default(prerelease_label: str) -> bool:
         return bool(prerelease_label)
+
+    @staticmethod
+    def get_page_js() -> str:
+        """The script that runs when the page has loaded: the console panel and the side-by-side lists"""
+        return f"() => {{ ({StartUI.CONSOLE_JS})(); ({DUAL_LIST_JS})(); }}"
 
     # Polls the server for new log messages and appends them to the console panel
     CONSOLE_JS = """

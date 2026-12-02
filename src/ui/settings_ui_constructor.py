@@ -1,3 +1,5 @@
+import json
+import html
 import typing
 import gradio as gr
 from typing import Any, Callable, TypeVar, NamedTuple, Dict, TypedDict, Optional
@@ -20,6 +22,125 @@ from src.config.types.config_value_int import ConfigValueInt
 from src.config.types.config_value_visitor import ConfigValueVisitor
 from src.ui.profile_ui_handler import ProfileUIHandler
 from src.ui.connection_tests import check_xtts_url
+
+# Multi-selections that are shown as two lists side by side, with the titles of the list of items that are not chosen and of those that are
+DUAL_LIST_SETTINGS: dict[str, tuple[str, str]] = {
+    'disabled_actions': ('Allowed actions', 'Disabled actions'),
+}
+
+# Fills in and handles the lists made by SettingsUIConstructor.get_dual_list_html. Part of the page's script (see StartUI)
+DUAL_LIST_JS = """
+() => {
+    const getBox = (root) => document.querySelector('#' + root.dataset.target + ' textarea, #' + root.dataset.target + ' input');
+    const parse = (text) => (text || '').split(',').map((item) => item.trim()).filter((item) => item);
+    const setValue = (root, chosen) => {
+        const box = getBox(root);
+        if (!box) return;
+        const value = chosen.join(', ');
+        const prototype = box.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(prototype, 'value').set.call(box, value);
+        root.dataset.rendered = value;
+        box.dispatchEvent(new Event('input', {bubbles: true}));
+    };
+    const render = (root, chosen) => {
+        const options = JSON.parse(root.dataset.options);
+        for (const list of root.querySelectorAll('.dual-list-items')) {
+            const isChosenList = list.dataset.side === 'right';
+            list.replaceChildren();
+            for (const option of options) {
+                if (chosen.includes(option) !== isChosenList) continue;
+                const item = document.createElement('div');
+                item.className = 'dual-list-item';
+                item.textContent = option;
+                item.dataset.value = option;
+                item.draggable = true;
+                item.setAttribute('role', 'option');
+                list.appendChild(item);
+            }
+        }
+    };
+    const getChosen = (root) => Array.from(root.querySelectorAll('.dual-list-items[data-side="right"] .dual-list-item')).map((item) => item.dataset.value);
+    const move = (root, values, toSide) => {
+        if (!values.length) return;
+        let chosen = getChosen(root);
+        if (toSide === 'right') {
+            chosen = chosen.concat(values.filter((value) => !chosen.includes(value)));
+        } else {
+            chosen = chosen.filter((value) => !values.includes(value));
+        }
+        const options = JSON.parse(root.dataset.options);
+        chosen = options.filter((option) => chosen.includes(option)); // kept in the order of the options
+        render(root, chosen);
+        setValue(root, chosen);
+    };
+    const getSelected = (list) => Array.from(list.querySelectorAll('.dual-list-item.selected')).map((item) => item.dataset.value);
+    const setUp = (root) => {
+        root.dataset.ready = '1';
+        for (const list of root.querySelectorAll('.dual-list-items')) {
+            let lastClicked = null;
+            list.addEventListener('click', (event) => {
+                const item = event.target.closest('.dual-list-item');
+                if (!item) return;
+                const items = Array.from(list.querySelectorAll('.dual-list-item'));
+                if (event.shiftKey && lastClicked && items.includes(lastClicked)) {
+                    const from = items.indexOf(lastClicked), to = items.indexOf(item);
+                    items.forEach((other, index) => other.classList.toggle('selected', index >= Math.min(from, to) && index <= Math.max(from, to)));
+                } else if (event.ctrlKey || event.metaKey) {
+                    item.classList.toggle('selected');
+                    lastClicked = item;
+                } else {
+                    items.forEach((other) => other.classList.toggle('selected', other === item));
+                    lastClicked = item;
+                }
+                // a selection is in one list at a time
+                for (const otherList of root.querySelectorAll('.dual-list-items')) {
+                    if (otherList !== list) otherList.querySelectorAll('.selected').forEach((other) => other.classList.remove('selected'));
+                }
+            });
+            list.addEventListener('dblclick', (event) => {
+                const item = event.target.closest('.dual-list-item');
+                if (item) move(root, [item.dataset.value], list.dataset.side === 'left' ? 'right' : 'left');
+            });
+            list.addEventListener('dragstart', (event) => {
+                const item = event.target.closest('.dual-list-item');
+                if (!item) return;
+                // dragging an item that is not selected moves only that one
+                const values = item.classList.contains('selected') ? getSelected(list) : [item.dataset.value];
+                event.dataTransfer.setData('text/plain', JSON.stringify({from: list.dataset.side, values: values}));
+                event.dataTransfer.effectAllowed = 'move';
+            });
+            list.addEventListener('dragover', (event) => { event.preventDefault(); list.classList.add('drag-over'); });
+            list.addEventListener('dragleave', () => list.classList.remove('drag-over'));
+            list.addEventListener('drop', (event) => {
+                event.preventDefault();
+                list.classList.remove('drag-over');
+                try {
+                    const data = JSON.parse(event.dataTransfer.getData('text/plain'));
+                    if (data.from !== list.dataset.side) move(root, data.values, list.dataset.side);
+                } catch (error) { /* something else was dropped */ }
+            });
+        }
+        for (const button of root.querySelectorAll('.dual-list-buttons button')) {
+            button.addEventListener('click', () => {
+                const from = root.querySelector('.dual-list-items[data-side="' + (button.dataset.move === 'right' ? 'left' : 'right') + '"]');
+                move(root, getSelected(from), button.dataset.move);
+            });
+        }
+    };
+    // The page is built after this runs, and the value can be changed from outside the lists (eg by the Default button)
+    setInterval(() => {
+        for (const root of document.querySelectorAll('.dual-list')) {
+            const box = getBox(root);
+            if (!box) continue;
+            if (!root.dataset.ready) setUp(root);
+            if (root.dataset.rendered !== box.value) {
+                root.dataset.rendered = box.value;
+                render(root, parse(box.value));
+            }
+        }
+    }, 300);
+}
+"""
 
 # Settings that get a `Test` button next to them: identifier -> check of the value currently typed in, returning (success, message)
 VALUE_TESTS: dict[str, Callable[[str], tuple[bool, str]]] = {
@@ -193,6 +314,8 @@ class SettingsUIConstructor(ConfigValueVisitor):
                 input_ui.scale = 999
                 self.__create_buttons(setting.config_value, setting.create_input, 
                                     input_ui, gr.Markdown(None), setting.additional_buttons)
+            if setting.config_value.identifier in DUAL_LIST_SETTINGS:
+                gr.HTML(self.get_dual_list_html(typing.cast(ConfigValueMultiSelection, setting.config_value)))
                 
         error_message = self.__construct_initial_error_message(setting.config_value)
         
@@ -524,7 +647,58 @@ class SettingsUIConstructor(ConfigValueVisitor):
             additional_buttons=additional_buttons
         )
 
+    @staticmethod
+    def get_dual_list_value_id(identifier: str) -> str:
+        return f'dual-list-value-{identifier}'
+
+    @staticmethod
+    def get_dual_list_html(config_value: ConfigValueMultiSelection) -> str:
+        """Two lists side by side (not chosen / chosen) that items are moved between. The lists are filled in and kept up to date by
+        DUAL_LIST_JS, from the (hidden) text box that holds the setting's value"""
+        left_title, right_title = DUAL_LIST_SETTINGS[config_value.identifier]
+        options = html.escape(json.dumps(config_value.options), quote=True)
+        target = SettingsUIConstructor.get_dual_list_value_id(config_value.identifier)
+        return f"""
+            <div class="dual-list" data-target="{target}" data-options="{options}">
+                <div class="dual-list-column">
+                    <div class="dual-list-title">{html.escape(left_title)}</div>
+                    <div class="dual-list-items" data-side="left" role="listbox" aria-multiselectable="true" aria-label="{html.escape(left_title)}"></div>
+                </div>
+                <div class="dual-list-buttons">
+                    <button type="button" data-move="right" title="Move the selected items to the right">&rarr;</button>
+                    <button type="button" data-move="left" title="Move the selected items to the left">&larr;</button>
+                </div>
+                <div class="dual-list-column">
+                    <div class="dual-list-title">{html.escape(right_title)}</div>
+                    <div class="dual-list-items" data-side="right" role="listbox" aria-multiselectable="true" aria-label="{html.escape(right_title)}"></div>
+                </div>
+            </div>
+            <div class="dual-list-hint">Click to select, Ctrl or Shift + click to select several. Drag between the lists, double-click, or use the arrows to move.</div>
+        """
+
+    @staticmethod
+    def parse_dual_list_value(value: str) -> list[str]:
+        return [item.strip() for item in str(value or '').split(',') if item.strip()]
+
+    def __visit_dual_list(self, config_value: ConfigValueMultiSelection):
+        """A multi-selection shown as two lists side by side. The value lives in a text box that is hidden by CSS: the lists write
+        the chosen items to it, and the `Default` button (or anything else changing it) is picked up by the lists"""
+        def create_input_component(raw_config_value: ConfigValue) -> gr.Textbox:
+            config_value = typing.cast(ConfigValueMultiSelection, raw_config_value)
+            return gr.Textbox(value=', '.join(config_value.value), show_label=False, container=False,
+                              elem_id=self.get_dual_list_value_id(config_value.identifier), elem_classes="dual-list-value")
+
+        self.__create_config_value_ui_element(config_value, create_input_component, update_on_change=False)
+        text_box = self.__config_value_to_ui_element[config_value]
+        error_message = gr.Markdown(value='', visible=False, elem_classes="constraint-violation")
+        if hasattr(text_box, "_id"):
+            text_box.change(lambda value: self.__on_change(config_value, self.parse_dual_list_value(value)), text_box, error_message)
+
     def visit_ConfigValueMultiSelection(self, config_value: ConfigValueMultiSelection):
+        if config_value.identifier in DUAL_LIST_SETTINGS:
+            self.__visit_dual_list(config_value)
+            return
+
         def create_input_component(raw_config_value: ConfigValue) -> gr.Dropdown:
             config_value = typing.cast(ConfigValueMultiSelection, raw_config_value)
             values: list[str | int | float] = []
