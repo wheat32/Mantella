@@ -73,8 +73,9 @@ class ActionDefinitions:
     @staticmethod
     def get_disabled_actions_config_value() -> ConfigValue:
         action_names = _scan_action_names()
-        description = """Actions not selected here will be available in conversations.
-                        Some actions can only be triggered when `Advanced Actions` is enabled above.
+        description = """Which in-game actions NPCs can use in conversations. Actions in the `Allowed actions` list are available, those in the `Disabled actions` list are not.
+                        Some actions can only be triggered when `Advanced Actions` is on (see above).
+                        The `Default` button puts every action back in the list it is in by default.
                         To learn more about an action, see the associated JSON file in the data/actions/ folder."""
         default_disabled = [
             # absolve crimes for free, or move NPCs in ways that can break quests
@@ -85,7 +86,7 @@ class ActionDefinitions:
         ]
         # Only include defaults that actually exist in the scanned action names
         valid_defaults = [name for name in default_disabled if name in action_names]
-        return ConfigValueMultiSelection("disabled_actions", "Disabled Actions", description, valid_defaults, action_names)
+        return ConfigValueMultiSelection("disabled_actions", "NPC Actions", description, valid_defaults, action_names)
 
 
     @staticmethod

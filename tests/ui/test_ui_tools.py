@@ -174,3 +174,27 @@ def test_console_is_only_open_by_default_in_prereleases():
     from src.ui.start_ui import StartUI
     assert StartUI.is_console_open_by_default('alpha.1') is True
     assert StartUI.is_console_open_by_default('') is False
+
+
+def test_disabled_actions_are_shown_as_two_lists():
+    """Disabled Actions is shown as allowed / disabled lists side by side, backed by a text box that holds the disabled ones"""
+    import gradio as gr
+    from src.ui.settings_ui_constructor import SettingsUIConstructor, DUAL_LIST_JS
+    from src.ui.start_ui import StartUI
+    from src.config.definitions.action_definitions import ActionDefinitions
+
+    setting = ActionDefinitions.get_disabled_actions_config_value()
+    with gr.Blocks() as blocks:
+        constructor = SettingsUIConstructor(None)
+        setting.accept_visitor(constructor)
+
+    value_box = constructor.config_value_to_ui_element[setting]
+    assert isinstance(value_box, gr.Textbox) and value_box.elem_id == 'dual-list-value-disabled_actions'
+    assert value_box.value == ', '.join(setting.default_value)
+    lists_html = [block.value for block in blocks.blocks.values() if isinstance(block, gr.HTML) and 'dual-list' in str(block.value)]
+    assert len(lists_html) == 1 and 'Allowed actions' in lists_html[0] and 'Disabled actions' in lists_html[0]
+    assert any(isinstance(block, gr.Button) and block.value == 'Default' for block in blocks.blocks.values())
+
+    assert SettingsUIConstructor.parse_dual_list_value(' Follow, Unfollow ,, ') == ['Follow', 'Unfollow']
+    assert SettingsUIConstructor.parse_dual_list_value('') == []
+    assert DUAL_LIST_JS.strip() in StartUI.get_page_js() and StartUI.CONSOLE_JS.strip() in StartUI.get_page_js()
