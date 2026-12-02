@@ -26,6 +26,7 @@ class MantellaSetup:
         self.config = ConfigLoader(self.save_folder, config_file)    
         self._setup_logging(os.path.join(self.save_folder, logging_file), self.config.advanced_logs)
         
+        logger = utils.get_logger()
         FunctionManager.load_all_actions(disabled_actions=self.config.disabled_actions)
         if self.config.advanced_actions == 'Automatic':
             reason = 'the LLM supports tool calling' if self.config.advanced_actions_enabled else 'the LLM is not known to support tool calling'
@@ -33,7 +34,6 @@ class MantellaSetup:
         FunctionManager.log_actions_enabled(self.config.advanced_actions_enabled)
         self.config.actions = FunctionManager.get_legacy_actions()
 
-        logger = utils.get_logger()
         self.apply_console_log_setting(self.config)
         try:
             for line in system_info.format_system_info(system_info.get_system_info(mantella_version, self.config.game, getattr(self.config, 'game_path', None), self.config.is_run_integrated)):
