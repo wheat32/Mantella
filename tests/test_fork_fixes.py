@@ -793,3 +793,29 @@ def test_theft_actions_are_available():
     assert 'ReportTheft' in names and 'TellName' in names and 'PermitTaking' in names
     defaults = ActionDefinitions.get_disabled_actions_config_value().default_value
     assert 'ReportCrime' not in defaults and 'Follow' not in defaults and 'AbsolveCrime' in defaults
+
+
+def test_mantella_starts_up(tmp_path, monkeypatch):
+    """The startup routine runs through from start to finish (it once failed on a log line placed before the logger existed)"""
+    import logging
+    import src.setup as setup_module
+    import src.utils as utils
+    from src.setup import MantellaSetup
+
+    monkeypatch.setattr(utils, 'get_my_games_directory', lambda custom_user_folder: str(tmp_path))
+    monkeypatch.setattr(utils, 'cleanup_mei', lambda remove: None)
+    monkeypatch.setattr(utils, 'cleanup_tmp', lambda folder: None)
+    logger = utils.get_logger()
+    handlers_before, filters_before, level_before = list(logger.handlers), list(logger.filters), logger.level
+    try:
+        mantella_setup = MantellaSetup()
+        config, language_info = mantella_setup.initialise('config.ini', 'logging.log', 'data/language_support.csv', '0.0.0-test')
+        assert config is not None and language_info
+        assert config.advanced_actions == 'Automatic' # the branch that logs whether Advanced Actions are on
+    finally:
+        for handler in list(logger.handlers):
+            if handler not in handlers_before:
+                logger.removeHandler(handler)
+                handler.close()
+        logger.filters[:] = filters_before
+        logger.setLevel(level_before)
