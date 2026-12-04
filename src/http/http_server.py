@@ -4,6 +4,7 @@ from fastapi import FastAPI
 import uvicorn
 from src.http.routes.routeable import routeable
 from src import utils
+from src.startup_watchdog import get_startup_watchdog
 
 logger = utils.get_logger()
 
@@ -50,6 +51,7 @@ class http_server:
             show_debug (bool, optional): should debug output be shown
         """
         self._setup_routes(routes)
+        get_startup_watchdog().stop()
 
         if play_startup_sound:
             utils.play_mantella_ready_sound()

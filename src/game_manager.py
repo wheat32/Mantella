@@ -54,6 +54,7 @@ class GameStateManager:
         self.__conv_has_narrator: bool = config.narration_handling == NarrationHandlingEnum.USE_NARRATOR
         self.__should_reload: bool = False
         self.__conversation_play_session: Any = None # see is_from_another_play_session
+        self.__names_restored_in_game: dict[str, str] = {} # NPCs (by ref ID) whose given name the game was told again, see __get_speaker_name_for_game
         self.__chat_manager.clear_per_character_client_cache()
         self.__random_selector = RandomLLMSelector()
         if PTTController.load_saved_settings(config.save_folder, config.ptt_enabled, config.ptt_hotkey)[0]:
@@ -359,18 +360,37 @@ class GameStateManager:
     
     @utils.time_it
     def sentence_to_json(self, sentence_to_prepare: Sentence, topicID: int) -> dict[str, Any]:
+        speaker_name, actions = self.__get_speaker_name_for_game(sentence_to_prepare)
         json_dict = {
-            comm_consts.KEY_ACTOR_SPEAKER: sentence_to_prepare.speaker.name,
+            comm_consts.KEY_ACTOR_SPEAKER: speaker_name,
             comm_consts.KEY_ACTOR_LINETOSPEAK: self.__abbreviate_text(sentence_to_prepare.text.strip()),
             comm_consts.KEY_ACTOR_ISNARRATION: sentence_to_prepare.is_narration,
             comm_consts.KEY_ACTOR_VOICEFILE: sentence_to_prepare.voice_file,
             comm_consts.KEY_ACTOR_DURATION: sentence_to_prepare.voice_line_duration,
-            comm_consts.KEY_ACTOR_ACTIONS: sentence_to_prepare.actions,
+            comm_consts.KEY_ACTOR_ACTIONS: actions,
             comm_consts.KEY_CONTINUECONVERSATION_TOPICINFOFILE: topicID
         }
 
         return json_dict
     
+    def __get_speaker_name_for_game(self, sentence: Sentence) -> tuple[str, list]:
+        """The name the game knows the speaker of a sentence by, and the actions to send along with the sentence.
+
+        An NPC that gave themselves a name (see TellName) can still have their old name in the game, eg after loading a save from
+        before they told it. The game finds the speaker by name, so their first sentence is sent under the name the game has for them,
+        together with the action that makes the game use the given name from then on"""
+        speaker = sentence.speaker
+        actions = sentence.actions
+        game_name = speaker.get_custom_character_value(comm_consts.KEY_ACTOR_GAME_NAME)
+        if not isinstance(game_name, str) or not game_name or game_name == speaker.name or sentence.is_narration:
+            return speaker.name, actions
+        if self.__names_restored_in_game.get(speaker.ref_id) == speaker.name:
+            return speaker.name, actions # the game was already told
+        self.__names_restored_in_game[speaker.ref_id] = speaker.name
+        logger.log(23, f"The game still knows {speaker.name} as '{game_name}'. Telling it their name")
+        rename = {'identifier': comm_consts.ACTION_NPC_TELLNAME, 'arguments': {'source': [game_name], 'name': speaker.name}}
+        return game_name, list(actions or []) + [rename]
+
     def __abbreviate_text(self, text_to_abbreviate: str) -> str:
         return self.__game.modify_sentence_text_for_game(text_to_abbreviate)
 
@@ -514,6 +534,12 @@ class GameStateManager:
                     tts_voice_model = self.__get_player_voice_model(None)
 
             if given_name:
+                if given_name != character_name:
+                    custom_values[comm_consts.KEY_ACTOR_GAME_NAME] = character_name
+                else:
+                    self.__names_restored_in_game.pop(ref_id, None)
+                # they have a name of their own now, and are not told to come up with one
+                custom_values[comm_consts.KEY_ACTOR_ISUNIQUE] = True
                 character_name = given_name
             return Character(base_id,
                             ref_id,

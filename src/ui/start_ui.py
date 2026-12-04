@@ -169,8 +169,10 @@ class StartUI(routeable):
                 stop_button = gr.Button("Stop Mantella", variant="stop", size='sm', scale=0, min_width=160)
             with gr.Accordion(label="Console", open=self.is_console_open_by_default(utils.get_prerelease_label())):
                 gr.HTML('<div id="mantella-console" class="mantella-console" role="log" aria-label="Mantella console output"></div>')
-            restart_button.click(process_control.restart_mantella, None, control_status)
-            stop_button.click(process_control.stop_mantella, None, control_status)
+            # Mantella goes away while these are still being answered. Without the progress display hidden, Gradio draws
+            # an "Error" marker over the status text when it loses the connection
+            restart_button.click(process_control.restart_mantella, None, control_status, show_progress="hidden")
+            stop_button.click(process_control.stop_mantella, None, control_status, show_progress="hidden")
 
     @staticmethod
     def is_console_open_by_default(prerelease_label: str) -> bool:

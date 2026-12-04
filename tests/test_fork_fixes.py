@@ -819,3 +819,66 @@ def test_mantella_starts_up(tmp_path, monkeypatch):
                 handler.close()
         logger.filters[:] = filters_before
         logger.setLevel(level_before)
+
+
+def test_startup_watchdog_reports_what_a_slow_start_is_busy_with(caplog):
+    import logging
+    import threading
+    import time
+    from src.startup_watchdog import StartupWatchdog
+
+    def busy_loading_models(done: threading.Event):
+        done.wait(5)
+
+    watchdog = StartupWatchdog(slow_start_seconds=0.05)
+    done = threading.Event()
+    with caplog.at_level(logging.INFO, logger='Mantella'):
+        def start_up():
+            watchdog.start()
+            busy_loading_models(done)
+        thread = threading.Thread(target=start_up)
+        thread.start()
+        time.sleep(0.3)
+        watchdog.stop()
+        done.set()
+        thread.join()
+        reports = [record.getMessage() for record in caplog.records if 'has been starting for' in record.getMessage()]
+        assert reports and 'busy_loading_models' in reports[0]
+        count = len(reports)
+        time.sleep(0.2)
+        assert len([r for r in caplog.records if 'has been starting for' in r.getMessage()]) == count # nothing after startup finished
+
+
+def test_npc_with_a_given_name_speaks_when_the_game_still_has_their_old_name():
+    """The game finds the speaker of a sentence by name. After loading a save from before an NPC told their name, the game has the old one"""
+    from types import SimpleNamespace
+    from src.game_manager import GameStateManager
+    from src.http.communication_constants import communication_constants as comm_consts
+
+    manager = object.__new__(GameStateManager)
+    manager._GameStateManager__names_restored_in_game = {}
+    manager._GameStateManager__game = SimpleNamespace(modify_sentence_text_for_game=lambda text: text)
+
+    def sentence(speaker, actions=None, is_narration=False):
+        return SimpleNamespace(speaker=speaker, text='Morning.', is_narration=is_narration, voice_file='line.wav', voice_line_duration=1.0, actions=actions or [])
+
+    def character(name, game_name=None):
+        values = {comm_consts.KEY_ACTOR_GAME_NAME: game_name} if game_name else {}
+        return SimpleNamespace(name=name, ref_id='097977', get_custom_character_value=values.get)
+
+    aranwe = character('Aranwe', game_name='Fisherman')
+    first = manager.sentence_to_json(sentence(aranwe, actions=[{'identifier': 'mantella_npc_follow'}]), 1)
+    assert first[comm_consts.KEY_ACTOR_SPEAKER] == 'Fisherman'
+    assert first[comm_consts.KEY_ACTOR_ACTIONS] == [
+        {'identifier': 'mantella_npc_follow'},
+        {'identifier': comm_consts.ACTION_NPC_TELLNAME, 'arguments': {'source': ['Fisherman'], 'name': 'Aranwe'}},
+    ]
+
+    # the game uses the given name from then on, also for sentences that were prepared before it was told
+    second = manager.sentence_to_json(sentence(aranwe), 2)
+    assert second[comm_consts.KEY_ACTOR_SPEAKER] == 'Aranwe'
+    assert second[comm_consts.KEY_ACTOR_ACTIONS] == []
+
+    # nothing changes for NPCs the game knows by the same name
+    lydia = manager.sentence_to_json(sentence(character('Lydia')), 1)
+    assert lydia[comm_consts.KEY_ACTOR_SPEAKER] == 'Lydia' and lydia[comm_consts.KEY_ACTOR_ACTIONS] == []
