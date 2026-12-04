@@ -1,4 +1,5 @@
 from src.config.definitions.action_definitions import ActionDefinitions
+from src.llm.anthropic_connector import AnthropicConnector, MODEL_ID_IN_LABEL
 import configparser
 import os
 import sys
@@ -278,6 +279,7 @@ class ConfigLoader:
             self.max_response_sentences_multi = self.__definitions.get_int_value("max_response_sentences_multi")
             self.llm = self.__definitions.get_string_value("model")
             self.llm = self.llm.split(' |')[0] if ' |' in self.llm else self.llm
+            self.llm = AnthropicConnector.get_model_id(self.llm) if MODEL_ID_IN_LABEL.search(self.llm) else self.llm
             self.wait_time_buffer = self.__definitions.get_float_value("wait_time_buffer")
             self.llm_api = self.__definitions.get_string_value("llm_api")
             # self.llm_priority = self.__definitions.get_string_value("llm_priority")
@@ -319,6 +321,7 @@ LLM pool must be valid JSON""")
             self.summary_llm_api = self.__definitions.get_string_value("summary_llm_api")
             self.summary_llm = self.__definitions.get_string_value("summary_llm")
             self.summary_llm = self.summary_llm.split(' |')[0] if ' |' in self.summary_llm else self.summary_llm
+            self.summary_llm = AnthropicConnector.get_model_id(self.summary_llm) if MODEL_ID_IN_LABEL.search(self.summary_llm) else self.summary_llm
             self.summary_custom_token_count = self.__definitions.get_int_value("summary_custom_token_count")
             try:
                 self.summary_llm_params: dict[str, Any] | None = json.loads(self.__definitions.get_string_value("summary_llm_params").replace('\n', ''))
@@ -393,6 +396,7 @@ LLM parameter list must be valid JSON""")
             self.vision_llm_api = self.__definitions.get_string_value("vision_llm_api")
             self.vision_llm = self.__definitions.get_string_value("vision_model")
             self.vision_llm = self.vision_llm.split(' |')[0] if ' |' in self.vision_llm else self.vision_llm
+            self.vision_llm = AnthropicConnector.get_model_id(self.vision_llm) if MODEL_ID_IN_LABEL.search(self.vision_llm) else self.vision_llm
             self.vision_custom_token_count = self.__definitions.get_int_value("vision_custom_token_count")
             try:
                 self.vision_llm_params = json.loads(self.__definitions.get_string_value("vision_llm_params").replace('\n', ''))
@@ -415,6 +419,7 @@ LLM parameter list must be valid JSON""")
             self.function_llm_api = self.__definitions.get_string_value("function_llm_api")
             self.function_llm = self.__definitions.get_string_value("function_llm")
             self.function_llm = self.function_llm.split(' |')[0] if ' |' in self.function_llm else self.function_llm
+            self.function_llm = AnthropicConnector.get_model_id(self.function_llm) if MODEL_ID_IN_LABEL.search(self.function_llm) else self.function_llm
             self.function_llm_custom_token_count = self.__definitions.get_int_value("function_llm_custom_token_count")
             try:
                 self.function_llm_params = json.loads(self.__definitions.get_string_value("function_llm_params").replace('\n', ''))
