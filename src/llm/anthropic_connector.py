@@ -6,12 +6,15 @@ with prompt caching applied the way the Claude API expects it.
 """
 import json
 import logging
+import re
 from collections import OrderedDict
 from typing import Any, AsyncGenerator
 
 logger = logging.getLogger("Mantella")
 
 ANTHROPIC_BASE_URL = 'https://api.anthropic.com'
+# A model ID in parentheses at the end of a model's display name, eg "Claude Haiku 5.5 (claude-haiku-5-5)"
+MODEL_ID_IN_LABEL = re.compile(r'\((claude-[^()\s]+)\)\s*$')
 
 
 class AnthropicConnector:
@@ -40,6 +43,16 @@ class AnthropicConnector:
     @staticmethod
     def is_applicable(base_url: str) -> bool:
         return (base_url or '').strip().lower().rstrip('/').startswith(ANTHROPIC_BASE_URL)
+
+    @staticmethod
+    def get_model_id(model: str) -> str:
+        """Returns the ID of a Claude model out of the ways it can be written in the settings:
+        "claude-haiku-5-5", "anthropic/claude-haiku-5-5" (OpenRouter style) or "Claude Haiku 5.5 (claude-haiku-5-5)" (as model lists used to show it)"""
+        model = (model or '').split(' |')[0].strip()
+        labeled = MODEL_ID_IN_LABEL.search(model)
+        if labeled:
+            model = labeled.group(1)
+        return model.split('/')[-1]
 
     # ---------------------------------------------------------------- requests
 
@@ -113,7 +126,7 @@ class AnthropicConnector:
                       tools: list[dict[str, Any]] | None, caching_enabled: bool) -> dict[str, Any]:
         """Builds the arguments of a Claude Messages API request out of an OpenAI style request"""
         params = dict(request_params or {})
-        model = model.split('/')[-1] # allow OpenRouter style names (eg "anthropic/claude-haiku-5-5")
+        model = self.get_model_id(model)
         system_text, messages, tool_turn_position = self.__convert(openai_messages)
         tool_turn = self.__get_pending_tool_turn(openai_messages) if tool_turn_position is not None else None
 

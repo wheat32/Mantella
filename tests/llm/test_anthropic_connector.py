@@ -235,3 +235,14 @@ def test_stream_asks_again_without_reasoning_that_claude_rejects(monkeypatch):
     assert asyncio.run(collect()) == [('content', 'Aranwe.')]
     assert len(sent_requests) == 2
     assert [block['type'] for block in sent_requests[1]['messages'][1]['content']] == ['tool_use']
+
+
+def test_get_model_id():
+    assert AnthropicConnector.get_model_id('claude-haiku-5-5') == 'claude-haiku-5-5'
+    assert AnthropicConnector.get_model_id('anthropic/claude-haiku-5-5') == 'claude-haiku-5-5'
+    assert AnthropicConnector.get_model_id('claude-haiku-5-5 | Claude Haiku 5.5 | Context: 1m') == 'claude-haiku-5-5'
+    # how model lists showed Claude models before, which is what got saved to config.ini
+    assert AnthropicConnector.get_model_id('Claude Haiku 5.5 (claude-haiku-5-5)') == 'claude-haiku-5-5'
+    assert AnthropicConnector.get_model_id('Claude Haiku 5.5 (claude-haiku-5-5) | Context: 1m') == 'claude-haiku-5-5'
+    request = AnthropicConnector(None).build_request('Claude Haiku 5.5 (claude-haiku-5-5)', [{'role': 'user', 'content': 'Hi'}], {}, None, caching_enabled=False)
+    assert request['model'] == 'claude-haiku-5-5'

@@ -636,12 +636,13 @@ For more information, see here: https://art-from-the-machine.github.io/Mantella/
                 if not secret_key:
                     return LLMModelList([(f"No secret key found for Anthropic", default_model)], default_model, allows_manual_model_input=True)
                 options = []
+                # The setting keeps what is in front of the first " | ", so the labels have to start with the model ID
                 for display_name, model_id, context_size in AnthropicConnector.get_models(secret_key):
                     if context_size:
                         ClientBase.api_token_limits[model_id] = context_size
-                        options.append((f"{display_name} ({model_id}) | Context: {utils.format_context_size(context_size)}", model_id))
+                        options.append((f"{model_id} | {display_name} | Context: {utils.format_context_size(context_size)}", model_id))
                     else:
-                        options.append((f"{display_name} ({model_id})", model_id))
+                        options.append((f"{model_id} | {display_name}", model_id))
                 return LLMModelList(options, default_model, allows_manual_model_input=True)
 
             if service == "OpenAI":
