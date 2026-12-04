@@ -20,6 +20,7 @@ class Context:
     """Holds the context of a conversation
     """
     TOKEN_LIMIT_PERCENT: float = 0.45
+    MAX_TAKEN_NAMES_LISTED: int = 40 # see get_taken_names_note
 
     @utils.time_it
     def __init__(self, world_id: str, config: ConfigLoader, client: LLMClient, rememberer: Remembering, language: dict[Hashable, str]) -> None:
@@ -416,7 +417,7 @@ class Context:
                 if notable_items_description:
                     equipment_descriptions.append(notable_items_description)
                 equipment_descriptions.append(self.get_nearby_objects_description(character.name, self.get_nearby_objects(character)))
-                equipment_descriptions.append(self.get_owned_items_description(character.name, character.get_custom_character_value(communication_constants.KEY_ACTOR_OWNEDITEMS)))
+                equipment_descriptions.append(self.get_owned_items_description(character.name, character.get_custom_character_value(communication_constants.KEY_ACTOR_OWNEDITEMS), self.__can_permit_taking()))
         return " ".join(description for description in equipment_descriptions if description)
 
     def add_ingame_event(self, event: str) -> None:
@@ -424,15 +425,25 @@ class Context:
         if event:
             self.__ingame_events.append(event)
 
+    def __can_permit_taking(self) -> bool:
+        """Whether NPCs have the PermitTaking action at their disposal"""
+        disabled_actions = getattr(self.__config, 'disabled_actions', None) or []
+        return bool(getattr(self.__config, 'advanced_actions_enabled', False)) and 'permittaking' not in [str(action).lower() for action in disabled_actions]
+
     @staticmethod
-    def get_owned_items_description(name: str, items: Any) -> str:
+    def get_owned_items_description(name: str, items: Any, can_permit_taking: bool = False) -> str:
         """The items lying or hanging around an NPC that belong to them, which the player would steal by taking them (see PermitTaking)"""
         if not isinstance(items, list):
             return ''
         listed = [str(item).strip() for item in items if str(item).strip()]
         if not listed:
             return ''
-        return f"Belongs to {name} nearby: {', '.join(listed)}."
+        description = f"Belongs to {name} nearby: {', '.join(listed)}."
+        if can_permit_taking:
+            # Without this, LLMs tend to agree in words only, which leaves taking the items a theft in the game
+            description += (f" Taking any of it is stealing until {name} uses the PermitTaking action for it. Saying yes is not enough: "
+                            f"whenever {name} agrees to let someone have some of it, they use PermitTaking in that same response.")
+        return description
 
     @staticmethod
     def get_companion_note(player_name: str, npc_name: str, purpose: str, destination: str, location: str) -> str:
@@ -638,7 +649,7 @@ class Context:
         return cleaned
 
     @staticmethod
-    def get_role_names_note(role_names: list[str]) -> str:
+    def get_role_names_note(role_names: list[str], taken_names: list[str] | None = None) -> str:
         """Characters without a name of their own are known by what they are ("Fisherman", "bandit"). This is not their name:
         asked for it, they give a fitting personal name, which their memories then keep
 
@@ -651,7 +662,20 @@ class Context:
         verb = 'is' if len(role_names) == 1 else 'are'
         return (f"\n\n{names} {verb} only what people call someone like them, not a personal name. Each of them has a name of their own, "
                 f"fitting their race and background: if asked, they give it (and keep it from then on, as their memories record it) or keep it to "
-                f"themselves, but never introduce themselves as {names}.")
+                f"themselves, but never introduce themselves as {names}.{Context.get_taken_names_note(taken_names)}")
+
+    @staticmethod
+    def get_taken_names_note(taken_names: list[str] | None) -> str:
+        """Names that belong to someone else already, which an NPC giving themselves a name does not pick.
+        The most recent ones are listed, as the list could grow long over a playthrough"""
+        names: list[str] = []
+        for name in taken_names or []:
+            name = str(name or '').strip()
+            if name and name.casefold() not in [listed.casefold() for listed in names]:
+                names.append(name)
+        if not names:
+            return ''
+        return f" The name they give is one that nobody else goes by. Taken already: {', '.join(names[-Context.MAX_TAKEN_NAMES_LISTED:])}."
 
     @staticmethod
     def get_numbered_names_note(names: list[str]) -> str:
@@ -739,8 +763,13 @@ class Context:
 
         numbered_names_note = self.get_numbered_names_note([character.name for character in non_player_chars])
         # the game reports whether an NPC is unique (has a name of their own). Older versions of the mod do not, which leaves this out
-        numbered_names_note += self.get_role_names_note([utils.get_name_without_number(character.name) for character in non_player_chars
-                                                         if character.get_custom_character_value(communication_constants.KEY_ACTOR_ISUNIQUE) is False])
+        role_names = [utils.get_name_without_number(character.name) for character in non_player_chars
+                      if character.get_custom_character_value(communication_constants.KEY_ACTOR_ISUNIQUE) is False]
+        if role_names:
+            # names they do not pick for themselves: those other NPCs gave themselves, and those of everyone else in the conversation
+            taken_names = NpcRecords(conversation_log.game_path, self.__world_id).get_given_names()
+            taken_names += [character.name for character in self.npcs_in_conversation.get_all_characters() if utils.get_name_without_number(character.name) not in role_names]
+            numbered_names_note += self.get_role_names_note(role_names, taken_names)
         if player:
             numbered_names_note += self.get_unknown_player_name_note(player.name, [character.name for character in non_player_chars if not self.knows_player_name(character)])
             numbered_names_note += self.get_relationships_note(player.name, [(character.name, self.__get_trust(character)) for character in non_player_chars])

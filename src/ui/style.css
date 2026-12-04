@@ -247,6 +247,33 @@
     line-height: 1.45;
 }
 
+.mantella-console-frame {
+    position: relative;
+}
+
+/* Jumps to the newest lines. Only shown while the console is scrolled up */
+.mantella-console-bottom {
+    position: absolute;
+    right: 22px;
+    bottom: 12px;
+    padding: 4px 12px;
+    border: 1px solid var(--border-color-primary);
+    border-radius: 999px;
+    background: #27272a;
+    color: #e4e4e7;
+    font-size: 0.85em;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.mantella-console-bottom:hover {
+    background: #3f3f46;
+}
+
+.mantella-console-bottom[hidden] {
+    display: none;
+}
+
 .mantella-console .console-line {
     white-space: pre-wrap;
     word-break: break-word;

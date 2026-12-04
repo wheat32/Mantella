@@ -168,7 +168,10 @@ class StartUI(routeable):
                 restart_button = gr.Button("Restart Mantella", size='sm', scale=0, min_width=160)
                 stop_button = gr.Button("Stop Mantella", variant="stop", size='sm', scale=0, min_width=160)
             with gr.Accordion(label="Console", open=self.is_console_open_by_default(utils.get_prerelease_label())):
-                gr.HTML('<div id="mantella-console" class="mantella-console" role="log" aria-label="Mantella console output"></div>')
+                gr.HTML('<div class="mantella-console-frame">'
+                        '<div id="mantella-console" class="mantella-console" role="log" aria-label="Mantella console output"></div>'
+                        '<button id="mantella-console-bottom" class="mantella-console-bottom" type="button" title="Scroll to the newest lines" hidden>&#8595; Newest</button>'
+                        '</div>')
             # Mantella goes away while these are still being answered. Without the progress display hidden, Gradio draws
             # an "Error" marker over the status text when it loses the connection
             restart_button.click(process_control.restart_mantella, None, control_status, show_progress="hidden")
@@ -190,6 +193,14 @@ class StartUI(routeable):
         let wasOffline = false;
         const poll = async () => {
             const panel = document.getElementById('mantella-console');
+            const bottomButton = document.getElementById('mantella-console-bottom');
+            if (panel && bottomButton && !panel.dataset.hasBottomButton) {
+                // The button to jump to the newest lines is only shown while the console is scrolled up
+                panel.dataset.hasBottomButton = '1';
+                const update = () => { bottomButton.hidden = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 40; };
+                panel.addEventListener('scroll', update);
+                bottomButton.addEventListener('click', () => { panel.scrollTop = panel.scrollHeight; update(); });
+            }
             if (panel) {
                 try {
                     const response = await fetch('/mantella/logs?after=' + lastId, {cache: 'no-store'});
@@ -216,6 +227,7 @@ class StartUI(routeable):
                     const isVisible = panel.offsetParent !== null;
                     if (isVisible && panel.dataset.wasHidden === '1') { panel.scrollTop = panel.scrollHeight; }
                     panel.dataset.wasHidden = isVisible ? '0' : '1';
+                    if (bottomButton) { bottomButton.hidden = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 40; }
                 } catch (error) {
                     if (!wasOffline) {
                         wasOffline = true;

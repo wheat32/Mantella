@@ -233,7 +233,8 @@ class Conversation:
             return
         try:
             records = NpcRecords(conversation_log.game_path, self.__context.world_id)
-            for action in sentence.actions:
+            refused_actions: list[dict] = []
+            for action in list(sentence.actions):
                 if not isinstance(action, dict):
                     continue
                 identifier = action.get('identifier')
@@ -241,7 +242,8 @@ class Conversation:
                 npcs = self.__get_action_npcs(arguments, sentence.speaker)
                 if identifier == comm_consts.ACTION_NPC_TELLNAME:
                     for npc in npcs[:1]:
-                        self.__rename_npc(records, npc, NpcRecords.clean_name(arguments.get('name')))
+                        if not self.__rename_npc(records, npc, NpcRecords.clean_name(arguments.get('name'))):
+                            refused_actions.append(action)
                 elif identifier == comm_consts.ACTION_NPC_FOLLOW:
                     for npc in npcs:
                         records.set_companion(npc.ref_id, str(arguments.get('purpose') or '').strip(), str(arguments.get('destination') or '').strip())
@@ -252,6 +254,8 @@ class Conversation:
                     owned = npcs[0].get_custom_character_value(comm_consts.KEY_ACTOR_OWNEDITEMS)
                     arguments['items'] = self.match_owned_items(arguments.get('items'), owned if isinstance(owned, list) else [])
                     action['arguments'] = arguments
+            for action in refused_actions:
+                sentence.actions.remove(action) # the game is not asked to carry it out
         except Exception as e:
             logger.warning(f'Could not apply the effects of an action: {e}')
 
@@ -271,16 +275,37 @@ class Conversation:
             npcs.append(speaker)
         return npcs
 
-    def __rename_npc(self, records: NpcRecords, npc: Character, new_name: str) -> None:
-        """An NPC without a name of their own told the player their name: from now on they are known by it, also to their memories"""
+    def __rename_npc(self, records: NpcRecords, npc: Character, new_name: str) -> bool:
+        """An NPC without a name of their own told the player their name: from now on they are known by it, also to their memories.
+
+        Returns:
+            bool: False if the name is refused because someone else already goes by it. The game is then not told about it either"""
         if not new_name or new_name == npc.name or npc.get_custom_character_value(comm_consts.KEY_ACTOR_ISUNIQUE) is True:
-            return
+            return True
         old_name = npc.name
+        clash = NpcRecords.find_name_clash(new_name, self.__get_taken_names(records, npc))
+        if clash:
+            self.__context.add_ingame_event(f"{old_name} cannot go by the name {new_name}: someone else is already called {clash}. "
+                                            f"{old_name} has a different name, which they give the next time they are asked.")
+            logger.log(23, f"{old_name} is not renamed to '{new_name}': someone else is already called {clash}")
+            return False
         records.set_given_name(npc.ref_id, new_name)
         records.move_memories(npc.ref_id, old_name, new_name)
         if self.__context.npcs_in_conversation.rename_character(old_name, new_name):
             self.__context.add_ingame_event(f"From now on, {old_name} is called {new_name}.")
             logger.log(23, f'{old_name} is called {new_name} from now on')
+        return True
+
+    def __get_taken_names(self, records: NpcRecords, npc: Character) -> list[str]:
+        """Names an NPC cannot give themselves: those other NPCs gave themselves, those of everyone else in the conversation,
+        and those of the characters Mantella knows of in the game"""
+        taken_names = records.get_given_names(except_ref_id=npc.ref_id)
+        taken_names += [character.name for character in self.__context.npcs_in_conversation.get_all_characters() if character is not npc]
+        try:
+            taken_names += [str(name) for name in self.__game.character_df['name'].dropna().tolist()]
+        except Exception: # no game or character list to check against (eg in tests)
+            pass
+        return taken_names
 
     @staticmethod
     def match_owned_items(requested: Any, owned: list[str]) -> list[str]:
