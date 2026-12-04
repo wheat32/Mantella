@@ -62,6 +62,22 @@ class NpcRecords:
         name = self.__section('given_names').get(str(ref_id))
         return name if isinstance(name, str) and name else None
 
+    def get_given_names(self, except_ref_id: Any = None) -> list[str]:
+        """The names NPCs gave themselves so far, oldest first. Leaves out the name of one NPC if asked to"""
+        return [name for ref_id, name in self.__section('given_names').items()
+                if isinstance(name, str) and name and (except_ref_id is None or str(ref_id) != str(except_ref_id))]
+
+    @staticmethod
+    def find_name_clash(name: str, taken_names: Any) -> str | None:
+        """The name out of the taken ones that a new name is the same as (whatever its capitalization), if there is one"""
+        wanted = str(name or '').strip().casefold()
+        if not wanted:
+            return None
+        for taken_name in taken_names:
+            if str(taken_name or '').strip().casefold() == wanted:
+                return str(taken_name).strip()
+        return None
+
     def set_given_name(self, ref_id: Any, name: str) -> None:
         self.__section('given_names')[str(ref_id)] = name
         self.__save()

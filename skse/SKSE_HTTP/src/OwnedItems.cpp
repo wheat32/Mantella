@@ -5,11 +5,14 @@
 #include <cctype>
 #include <functional>
 #include <map>
+#include <set>
 
 namespace
 {
 constexpr float GAME_UNITS_PER_METER = 71.021f; // as the mod's scripts convert them
 constexpr float MAX_SEARCH_METERS = 50.0f;
+// A character knows what is theirs around their camp or home, also beyond the distance at which they notice objects in passing
+constexpr float MIN_SEARCH_METERS = 30.0f;
 constexpr std::int32_t SINGLE_ITEM = 1;
 
 std::string ToLower(std::string text)
@@ -36,6 +39,51 @@ bool IsOwnedBy(RE::TESObjectREFR* reference, RE::Actor* owner)
     return faction != nullptr && owner->IsInFaction(faction);
 }
 
+// Whether something can be taken by the player: an item, or something to harvest that still has its yield
+// (eg the salmon hanging at a fishing camp, which are not items until they are picked)
+// Writes to the log (once per kind of thing and search) what is owned by someone other than the character, to tell why
+// something a character seems to own is not counted as theirs
+void NoteOtherOwner(RE::TESObjectREFR* reference, const char* name, RE::Actor* owner, std::set<std::string>& noted)
+{
+    RE::TESForm* referenceOwner = reference->GetOwner();
+    if (referenceOwner == nullptr)
+    {
+        return;
+    }
+    std::string key = std::string(name) + "/" + std::to_string(referenceOwner->GetFormID());
+    if (noted.insert(key).second == false)
+    {
+        return;
+    }
+    const char* ownerName = referenceOwner->GetName();
+    SKSE::log::info("'{}' near {} belongs to someone else: {} ({:08X})", name, owner->GetDisplayFullName(),
+                    ownerName != nullptr ? ownerName : "", referenceOwner->GetFormID());
+}
+
+bool IsTakeable(RE::TESObjectREFR* reference, RE::TESBoundObject* base)
+{
+    if (base->IsInventoryObject() == true)
+    {
+        return true;
+    }
+    RE::TESProduceForm* produce = nullptr;
+    RE::TESFlora* flora = base->As<RE::TESFlora>();
+    RE::TESObjectTREE* tree = base->As<RE::TESObjectTREE>();
+    if (flora != nullptr)
+    {
+        produce = flora;
+    }
+    else if (tree != nullptr)
+    {
+        produce = tree;
+    }
+    if (produce == nullptr || produce->produceItem == nullptr)
+    {
+        return false;
+    }
+    return (reference->GetFormFlags() & RE::TESObjectREFR::RecordFlags::kHarvested) == 0;
+}
+
 // Calls the visitor for every item lying or hanging within the distance of the owner that belongs to them
 void ForEachOwnedItem(RE::Actor* owner, float maxDistanceMeters, const std::function<void(RE::TESObjectREFR*, const std::string&, float)>& visit)
 {
@@ -44,8 +92,9 @@ void ForEachOwnedItem(RE::Actor* owner, float maxDistanceMeters, const std::func
     {
         return;
     }
-    float radius = std::min(maxDistanceMeters, MAX_SEARCH_METERS) * GAME_UNITS_PER_METER;
+    float radius = std::clamp(maxDistanceMeters, MIN_SEARCH_METERS, MAX_SEARCH_METERS) * GAME_UNITS_PER_METER;
     RE::NiPoint3 ownerPosition = owner->GetPosition();
+    std::set<std::string> otherOwners;
     tes->ForEachReferenceInRange(owner, radius, [&](RE::TESObjectREFR* reference)
                                  {
                                      if (reference == nullptr || reference->IsDisabled() == true || reference->IsDeleted() == true)
@@ -53,13 +102,18 @@ void ForEachOwnedItem(RE::Actor* owner, float maxDistanceMeters, const std::func
                                          return RE::BSContainer::ForEachResult::kContinue;
                                      }
                                      RE::TESBoundObject* base = reference->GetBaseObject();
-                                     if (base == nullptr || base->IsInventoryObject() == false || IsOwnedBy(reference, owner) == false)
+                                     if (base == nullptr || IsTakeable(reference, base) == false)
                                      {
                                          return RE::BSContainer::ForEachResult::kContinue;
                                      }
                                      const char* name = reference->GetDisplayFullName();
                                      if (name == nullptr || name[0] == '\0')
                                      {
+                                         return RE::BSContainer::ForEachResult::kContinue;
+                                     }
+                                     if (IsOwnedBy(reference, owner) == false)
+                                     {
+                                         NoteOtherOwner(reference, name, owner, otherOwners);
                                          return RE::BSContainer::ForEachResult::kContinue;
                                      }
                                      visit(reference, name, reference->GetPosition().GetDistance(ownerPosition));
@@ -114,6 +168,12 @@ std::vector<std::string> Get(RE::StaticFunctionTag*, RE::Actor* owner, float max
             }
             result.push_back(entry.second);
         }
+        std::string listing;
+        for (const std::string& entry : result)
+        {
+            listing += (listing.empty() == true ? "" : ", ") + entry;
+        }
+        SKSE::log::info("Belongings of {} nearby: {}", owner->GetDisplayFullName(), listing.empty() == true ? "none" : listing);
     }
     catch (const std::exception& e)
     {

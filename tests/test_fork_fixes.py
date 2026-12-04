@@ -882,3 +882,83 @@ def test_npc_with_a_given_name_speaks_when_the_game_still_has_their_old_name():
     # nothing changes for NPCs the game knows by the same name
     lydia = manager.sentence_to_json(sentence(character('Lydia')), 1)
     assert lydia[comm_consts.KEY_ACTOR_SPEAKER] == 'Lydia' and lydia[comm_consts.KEY_ACTOR_ACTIONS] == []
+
+
+def test_npcs_do_not_give_themselves_a_name_that_is_taken(tmp_path):
+    from src.conversation.context import Context
+    from src.conversation.npc_records import NpcRecords
+
+    records = NpcRecords(str(tmp_path), 'Nick_1')
+    records.set_given_name('097977', 'Aranwe')
+    records.set_given_name('0977F5', 'Hrolf')
+    assert records.get_given_names() == ['Aranwe', 'Hrolf']
+    assert records.get_given_names(except_ref_id='097977') == ['Hrolf']
+
+    # the LLM is told which names are taken
+    note = Context.get_role_names_note(['bandit'], ['Aranwe', 'Hrolf', 'Nick', 'aranwe', ''])
+    assert note.endswith('Taken already: Aranwe, Hrolf, Nick.')
+    assert 'Taken already' not in Context.get_role_names_note(['bandit'], [])
+    assert 'Taken already' not in Context.get_role_names_note(['bandit'])
+
+    # and a name that clashes anyway is found, whatever its capitalization
+    assert NpcRecords.find_name_clash('aranwe', ['Hrolf', 'Aranwe']) == 'Aranwe'
+    assert NpcRecords.find_name_clash('Lydia ', ['Hrolf', 'Lydia']) == 'Lydia'
+    assert NpcRecords.find_name_clash('Sariel', ['Hrolf', 'Aranwe']) is None
+    assert NpcRecords.find_name_clash('', ['']) is None
+
+
+def test_a_taken_name_is_refused_and_not_sent_to_the_game(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import pandas as pd
+    from src.conversation.conversation import Conversation
+    from src.conversation.conversation_log import conversation_log
+    from src.conversation.npc_records import NpcRecords
+    from src.http.communication_constants import communication_constants as comm_consts
+
+    monkeypatch.setattr(conversation_log, 'game_path', str(tmp_path))
+    NpcRecords(str(tmp_path), 'Nick_1').set_given_name('0977F5', 'Hrolf')
+
+    fisherman = SimpleNamespace(name='Fisherman', ref_id='097977', is_player_character=False, get_custom_character_value=lambda key: None)
+    player = SimpleNamespace(name='Nick', ref_id='000014', is_player_character=True, get_custom_character_value=lambda key: None)
+    events: list[str] = []
+    renames: list[tuple[str, str]] = []
+
+    def rename_character(old_name, new_name):
+        renames.append((old_name, new_name))
+        fisherman.name = new_name
+        return fisherman
+
+    def get_character_by_name(name):
+        if name != fisherman.name:
+            raise KeyError(name)
+        return fisherman
+
+    conversation = object.__new__(Conversation)
+    conversation._Conversation__context = SimpleNamespace(
+        world_id='Nick_1', add_ingame_event=events.append,
+        npcs_in_conversation=SimpleNamespace(get_all_characters=lambda: [fisherman, player], get_character_by_name=get_character_by_name, rename_character=rename_character))
+    conversation._Conversation__game = SimpleNamespace(character_df=pd.DataFrame({'name': ['Lydia', 'Ralof']}))
+
+    def tell_name(name):
+        other_action = {'identifier': 'mantella_npc_follow', 'arguments': {'source': ['Nobody']}}
+        sentence = SimpleNamespace(speaker=fisherman, actions=[{'identifier': comm_consts.ACTION_NPC_TELLNAME, 'arguments': {'source': [fisherman.name], 'name': name}}, other_action])
+        conversation._Conversation__apply_action_effects(sentence)
+        return [action['identifier'] for action in sentence.actions]
+
+    # taken by another NPC who gave themselves that name, by a character of the game, and by someone in the conversation
+    for taken_name in ('hrolf', 'Lydia', 'Nick'):
+        assert tell_name(taken_name) == ['mantella_npc_follow']
+    assert renames == [] and len(events) == 3 and 'someone else is already called Lydia' in events[1]
+    assert NpcRecords(str(tmp_path), 'Nick_1').get_given_name('097977') is None
+
+    assert tell_name('Aranwe') == [comm_consts.ACTION_NPC_TELLNAME, 'mantella_npc_follow']
+    assert renames == [('Fisherman', 'Aranwe')]
+    assert NpcRecords(str(tmp_path), 'Nick_1').get_given_name('097977') == 'Aranwe'
+
+
+def test_npcs_are_told_that_agreeing_to_share_takes_the_action():
+    from src.conversation.context import Context
+    assert Context.get_owned_items_description('Aranwe', ['Salmon (4)']) == 'Belongs to Aranwe nearby: Salmon (4).'
+    with_action = Context.get_owned_items_description('Aranwe', ['Salmon (4)'], can_permit_taking=True)
+    assert with_action.startswith('Belongs to Aranwe nearby: Salmon (4).') and 'Saying yes is not enough' in with_action and 'PermitTaking' in with_action
+    assert Context.get_owned_items_description('Aranwe', [], can_permit_taking=True) == ''
