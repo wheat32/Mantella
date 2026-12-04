@@ -58,6 +58,7 @@ Conversation histories, config.ini, and logging.log available in:
         utils.cleanup_mei(self.config.remove_mei_folders)
         utils.cleanup_tmp(os.path.join(self.config.save_folder, "data", "tmp"))
         utils.cleanup_tmp(os.path.join(utils.get_tmp_dir(), "voicelines")) # cleanup temp voicelines
+        self.__keep_font_cache(self.config.save_folder)
 
         self.language_info = self._get_language_info(language_file, self.config.language)
         self._setup_telemetry(self.config, mantella_version)
@@ -158,6 +159,20 @@ Conversation histories, config.ini, and logging.log available in:
         logging.addLevelName(41, "HTTP-in")
         logging.addLevelName(42, "HTTP-out")
         logging.addLevelName(43, "Queue")
+
+    @staticmethod
+    def __keep_font_cache(save_folder: str) -> None:
+        """Gives matplotlib (used by the web UI) a folder of its own for its list of the system's fonts.
+        Without one it can end up in a temporary folder that is emptied on every start, so that the fonts
+        (thousands of them under Wine, which also sees those of Linux) are searched again each time the web UI is first opened"""
+        if os.environ.get('MPLCONFIGDIR'):
+            return
+        try:
+            font_cache_folder = os.path.join(save_folder, 'data', 'cache', 'matplotlib')
+            os.makedirs(font_cache_folder, exist_ok=True)
+            os.environ['MPLCONFIGDIR'] = font_cache_folder
+        except OSError as e:
+            utils.get_logger().debug(f'Could not create a folder for the font cache: {e}')
 
     def _get_language_info(self, file_name, language) -> dict[Hashable, str]:
         language_df = pd.read_csv(file_name)

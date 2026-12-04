@@ -62,6 +62,7 @@ class communication_constants:
     KEY_ACTOR_NEARBYOBJECTSCHECKED: str = PREFIX + "actor_nearby_objects_checked"
     KEY_ACTOR_OWNEDITEMS: str = PREFIX + "actor_owned_items_nearby"
     KEY_ACTOR_BASENAME: str = PREFIX + "actor_base_name"
+    KEY_ACTOR_GAME_NAME: str = PREFIX + "actor_game_name" # set by Mantella itself: the name the game has for an NPC that goes by a name they gave themselves
     ACTION_NPC_TELLNAME: str = "mantella_npc_tellname"
     ACTION_NPC_PERMITTAKING: str = "mantella_npc_permittaking"
     ACTION_NPC_FOLLOW: str = "mantella_npc_follow"

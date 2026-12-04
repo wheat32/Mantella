@@ -9,6 +9,7 @@ from src.http.routes.mantella_route import mantella_route
 from src.setup import MantellaSetup
 from src.ui.start_ui import StartUI
 import src.utils as utils
+from src.startup_watchdog import get_startup_watchdog
 
 def main():
     if '--smoke-test' in sys.argv:
@@ -30,6 +31,7 @@ def main():
         print(f'Mantella {utils.get_version(default="?")}: all libraries loaded')
         return
     logger = utils.get_logger() # assigned before the try block so that startup errors can be logged
+    get_startup_watchdog().start() # reports what startup is busy with if it takes long
     try:
         mantella_version = utils.get_version(default='0.14')
         config, language_info = MantellaSetup().initialise(
@@ -54,6 +56,7 @@ def main():
         mantella_http_server.start(int(config.port), routes, config.play_startup_sound, config.show_http_debug_messages)
 
     except Exception as e:
+        get_startup_watchdog().stop()
         logger.error("".join(traceback.format_exception(e)))
         input("Press Enter to exit.")
 
