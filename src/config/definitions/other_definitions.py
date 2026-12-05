@@ -130,9 +130,10 @@ class OtherDefinitions:
 
     @staticmethod
     def get_advanced_logs_config_value() -> ConfigValue:
-        description = """Save advanced logs to Mantella's My Games/Mantella/logging.log file.
-                        Useful for troubleshooting issues."""
-        return ConfigValueBool("advanced_logs", "Advanced Logs", description, False, tags=[ConfigValueTag.advanced])
+        description = """Log in much more detail what Mantella does, in the console, the web UI and My Games/Mantella/logging.log:
+                        eg what is sent to and comes back from the LLM for actions, which actions are passed on to the game, and how long each step takes.
+                        Turn this on before reproducing an issue you want to report. Takes effect after restarting Mantella."""
+        return ConfigValueBool("advanced_logs", "Verbose Logging", description, False, tags=[ConfigValueTag.advanced])
 
     #Telemetry
     @staticmethod

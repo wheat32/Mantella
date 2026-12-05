@@ -62,6 +62,7 @@ class AnthropicConnector:
         import anthropic
 
         request = self.build_request(model, openai_messages, request_params, tools, caching_enabled)
+        logger.debug(f'Claude request: {self.describe_request(request)}')
         final_message = None
         async with anthropic.AsyncAnthropic(api_key=self.__api_key, timeout=self.__timeout, max_retries=self.__max_retries) as client:
             while final_message is None:
@@ -79,9 +80,36 @@ class AnthropicConnector:
 
         self.__log_usage(final_message)
         self.__warn_about_stop_reason(final_message)
+        if request.get('tools') and 'tool_choice' not in request:
+            logger.log(23, f'Claude response with {len(request["tools"])} tools on offer: {self.describe_response(final_message)}')
         tool_calls = self.__get_tool_calls(final_message, request)
         if tool_calls:
+            logger.debug(f'Claude tool calls: {json.dumps([tool_call["function"] for tool_call in tool_calls])}')
             yield ("tool_calls", tool_calls)
+
+    @staticmethod
+    def describe_request(request: dict[str, Any]) -> str:
+        """The outline of a request for the verbose log (not its texts, which the log already has)"""
+        messages = request.get('messages', [])
+        blocks = [f"{message.get('role')}: {'+'.join(str(block.get('type')) for block in message.get('content', []) if isinstance(block, dict))}" for message in messages[-4:]]
+        return (f"model {request.get('model')}, effort {request.get('output_config', {}).get('effort')}, up to {request.get('max_tokens')} tokens, "
+                f"{len(messages)} messages (last: {'; '.join(blocks)}), "
+                f"tools: {', '.join(str(tool.get('name')) for tool in request.get('tools', [])) or 'none'}"
+                f"{', tool use turned off for this response' if request.get('tool_choice', {}).get('type') == 'none' else ''}")
+
+    @staticmethod
+    def describe_response(message) -> str:
+        """What a response consists of, for the log: eg "text, tool call (PermitTaking), ended by tool_use" """
+        parts: list[str] = []
+        for block in getattr(message, 'content', None) or []:
+            block_type = getattr(block, 'type', '')
+            if block_type == 'tool_use':
+                parts.append(f"tool call ({getattr(block, 'name', '')})")
+            elif block_type in ('thinking', 'redacted_thinking'):
+                parts.append('reasoning')
+            elif block_type:
+                parts.append(block_type)
+        return f"{', '.join(parts) or 'nothing'}, ended by {getattr(message, 'stop_reason', None)}"
 
     @staticmethod
     def is_thinking_block_error(error: Exception) -> bool:

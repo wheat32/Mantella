@@ -361,6 +361,8 @@ class GameStateManager:
     @utils.time_it
     def sentence_to_json(self, sentence_to_prepare: Sentence, topicID: int) -> dict[str, Any]:
         speaker_name, actions = self.__get_speaker_name_for_game(sentence_to_prepare)
+        if actions:
+            logger.debug(f"Actions passed on to the game with a line of {speaker_name}: {actions}")
         json_dict = {
             comm_consts.KEY_ACTOR_SPEAKER: speaker_name,
             comm_consts.KEY_ACTOR_LINETOSPEAK: self.__abbreviate_text(sentence_to_prepare.text.strip()),

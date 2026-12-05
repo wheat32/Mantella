@@ -612,3 +612,40 @@ async def test_process_response_stores_discarded_character_on_partial_response(o
     assert len(real_sentences) == 1
     assert "Thank you for your service" in real_sentences[0].content.text
     assert output_manager.discarded_character_name == "Hulda"
+
+
+@pytest.mark.asyncio
+async def test_tool_calls_after_a_cut_off_response_are_kept(output_manager: ChatManager, example_skyrim_npc_character: Character, example_characters_pc_to_npc: Characters, mock_queue: SentenceQueue, mock_messages: message_thread, mock_actions: list[Action], monkeypatch):
+    """LLMs tend to speak first and call tools after. Cutting the response at the maximum number of sentences must not lose those tool calls"""
+    mock_tools = [{"type": "function", "function": {"name": "PermitTaking"}}]
+    client = output_manager._ChatManager__client
+    client._function_client = None
+    max_sentences = output_manager._ChatManager__config.max_response_sentences_single
+    read_to_the_end = []
+
+    async def streaming_call(messages=None, is_multi_npc=False, tools=None):
+        for number in range(max_sentences + 3):
+            yield ("content", f"This is sentence number {number}. ")
+        yield ("tool_calls", [{"id": "call_1", "type": "function", "function": {"name": "PermitTaking"}}])
+        read_to_the_end.append(True)
+    monkeypatch.setattr(client, "streaming_call", streaming_call)
+    monkeypatch.setattr("src.actions.function_manager.FunctionManager.parse_function_calls", lambda tool_calls, characters=None, game=None: [{"identifier": "mantella_npc_permittaking"}])
+
+    await output_manager.process_response(example_skyrim_npc_character, mock_queue, mock_messages, example_characters_pc_to_npc, mock_actions, mock_tools)
+
+    output_sentences = get_sentence_list_from_queue(mock_queue)
+    spoken = [sentence for sentence in output_sentences if sentence.content.text.strip()]
+    assert len(spoken) == max_sentences # what is said is still cut off
+    actions = [action['identifier'] for sentence in output_sentences for action in sentence.content.actions if isinstance(action, dict)]
+    assert actions == ['mantella_npc_permittaking']
+
+
+def test_should_wait_for_tool_calls():
+    from types import SimpleNamespace
+    tools = [{"type": "function", "function": {"name": "PermitTaking"}}]
+    main_llm = SimpleNamespace(_function_client=None)
+    assert ChatManager.should_wait_for_tool_calls(tools, [], False, main_llm)
+    assert not ChatManager.should_wait_for_tool_calls(None, [], False, main_llm) # no tools to call
+    assert not ChatManager.should_wait_for_tool_calls(tools, [{"id": "call_1"}], False, main_llm) # already called
+    assert not ChatManager.should_wait_for_tool_calls(tools, [], True, main_llm)
+    assert not ChatManager.should_wait_for_tool_calls(tools, [], False, SimpleNamespace(_function_client=object())) # another LLM calls the tools, up front

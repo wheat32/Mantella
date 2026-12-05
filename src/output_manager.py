@@ -35,7 +35,7 @@ from src.config.definitions.tts_definitions import TTSEnum
 from src.config.definitions.game_definitions import GameEnum
 from src.telemetry.telemetry import create_span_from_thread
 from src.games.gameable import Gameable
-from typing import Callable
+from typing import Any, Callable
 
 logger = utils.get_logger()
 
@@ -167,6 +167,14 @@ class ChatManager:
         except Exception as e:
             logger.error(f"Failed to create per-character client for {character.name}: {e}")
             return self.__client
+
+    @staticmethod
+    def should_wait_for_tool_calls(tools: list[dict] | None, collected_tool_calls: list, interrupting_action: bool, client: Any) -> bool:
+        """Whether the rest of a response whose text has been cut off is still read for tool calls.
+        Only if the LLM that writes the text is also the one that calls the tools, and has not called any yet"""
+        if not tools or collected_tool_calls or interrupting_action:
+            return False
+        return getattr(client, '_function_client', None) is None
 
     @utils.time_it
     def generate_sentence(self, content: SentenceContent) -> Sentence:
@@ -338,6 +346,8 @@ class ChatManager:
 
                 while not has_text_response and retries < max_retries:
                     response_stream = None
+                    waiting_for_tool_calls = False
+                    unspoken_text = ''
                     try:
                         start_time = time.time()
                         response_stream = active_client.streaming_call(messages=messages, is_multi_npc=is_multi_npc, tools=current_tools)
@@ -345,6 +355,10 @@ class ChatManager:
                             if self.__stop_generation.is_set():
                                 break
                             if not item:
+                                continue
+                            if waiting_for_tool_calls and not (isinstance(item, tuple) and len(item) == 2 and item[0] == "tool_calls"):
+                                # the NPC has said all they get to say. Only the actions that follow their words still count
+                                unspoken_text += str(item[1]) if isinstance(item, tuple) and len(item) == 2 else str(item)
                                 continue
 
                             if first_token:
@@ -365,6 +379,7 @@ class ChatManager:
                                     # Collect tool calls
                                     collected_tool_calls = item_data
                                     logger.log(23, f"Received {len(collected_tool_calls)} tool call(s)")
+                                    logger.debug(f"Tool calls as received: {collected_tool_calls}")
                                     
                                     # Add tool calls to message history
                                     if not tool_calls_added_this_turn:
@@ -452,11 +467,22 @@ class ChatManager:
                                             blocking_queue.put(new_sentence)
                                             parsed_sentence = None
                                 if settings.stop_generation:
-                                    break
+                                    # LLMs tend to speak first and call tools after. A response that is cut off here (eg at the maximum
+                                    # number of sentences) would lose those tool calls, so the rest of it is read for them, unspoken
+                                    if waiting_for_tool_calls or not self.should_wait_for_tool_calls(current_tools, collected_tool_calls, settings.interrupting_action, active_client):
+                                        break
+                                    waiting_for_tool_calls = True
+                                    logger.log(23, "The response was cut off after what the NPC said. Reading the rest of it for actions...")
+                                    continue
                                 if settings.interrupting_action:
                                     # If there is an interrupting action, stop the generation after the next sentence
                                     settings.stop_generation = True
                         
+                        if waiting_for_tool_calls and not collected_tool_calls and not self.__stop_generation.is_set():
+                            logger.log(23, "No actions followed in the rest of the response")
+                        if unspoken_text.strip():
+                            logger.debug(f"Left unsaid from the rest of the response: {unspoken_text.strip()}")
+
                         # Check if a second call is needed for a text response
                         if collected_tool_calls and not has_text_response:
                             # Skip second call if interrupting action detected - wait for game context instead

@@ -715,6 +715,7 @@ class Conversation:
                 tools = None
                 if self.context.config.advanced_actions_enabled and allow_tool_use:
                     tools = FunctionManager.generate_context_aware_tools(self.__context, self.__game)
+                    self.__log_offered_tools(tools)
                 # Capture current OpenTelemetry context for the new thread
                 opentelemetry_context = OpenTelemetryContext.get_current()
                 def thread_target():
@@ -722,6 +723,13 @@ class Conversation:
                     self.__output_manager.generate_response(self.__messages, self.__context.npcs_in_conversation, self.__sentences, self.context.config.actions, tools, self.__game)
                 self.__generation_thread = Thread(target=thread_target)
                 self.__generation_thread.start()
+
+    def __log_offered_tools(self, tools: list[dict] | None) -> None:
+        """Logs which actions the LLM can use right now, whenever that changes during a conversation"""
+        names = sorted(str(tool.get('function', {}).get('name', '')) for tool in tools or [])
+        if names != getattr(self, '_Conversation__logged_tool_names', None):
+            self.__logged_tool_names = names
+            logger.log(23, f"Actions the LLM can use now: {', '.join(names) or 'none'}")
 
     @utils.time_it
     def __stop_generation(self):
