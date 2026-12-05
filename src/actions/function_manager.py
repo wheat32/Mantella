@@ -16,6 +16,23 @@ class FunctionManager:
     _disabled_action_names: list[str] = []  # Track disabled actions for logger
 
     @staticmethod
+    def unwrap_list_arguments(arguments: dict, defined_params: dict) -> dict:
+        """LLMs sometimes pass a list as text (eg '["hunter"]' instead of ["hunter"]), which then matches nothing.
+        Such text is turned back into the list it stands for, for the parameters that are defined as lists"""
+        if not isinstance(arguments, dict):
+            return arguments
+        for name, value in list(arguments.items()):
+            is_list_parameter = isinstance(defined_params.get(name), dict) and defined_params[name].get('type') == 'array'
+            if is_list_parameter and isinstance(value, str) and value.strip().startswith('['):
+                try:
+                    unwrapped = json.loads(value)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(unwrapped, list):
+                    arguments[name] = unwrapped
+        return arguments
+
+    @staticmethod
     def parse_function_calls(tools_called: list[ChatCompletionMessageToolCall], characters: Characters = None, game: Gameable | None = None) -> list[dict]:
         """Parse function calls from the LLM response and validate arguments
         
@@ -57,6 +74,8 @@ class FunctionManager:
                     action_def = FunctionManager._actions[identifier]
                     defined_params = action_def.get('parameters', {})
                     
+                    parsed_arguments = FunctionManager.unwrap_list_arguments(parsed_arguments, defined_params)
+
                     # Validate that arguments match the schema
                     validated_args = FunctionManager._validate_arguments_against_schema(parsed_arguments, defined_params, identifier)
                     

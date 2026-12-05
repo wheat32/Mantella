@@ -32,6 +32,7 @@ class communication_constants:
     KEY_ENDCONVERSATION_REASON: str = PREFIX + "end_reason"
     ENDCONVERSATION_REASON_PLAYERLEFT: str = "player_left"
     KEY_CONTINUECONVERSATION_TOPICINFOFILE: str = PREFIX + "topicinfofile"
+    KEY_CONTINUECONVERSATION_SAYGOODBYE: str = PREFIX + "say_goodbye" # the player ended the conversation from the game: the NPC says goodbye, then the conversation ends
     KEY_INPUTTYPE: str = PREFIX + "input_type"
     KEY_INPUTTYPE_MIC: str = PREFIX + "mic_input"
     KEY_INPUTTYPE_TEXT: str = PREFIX + "text_input"

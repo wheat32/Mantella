@@ -585,6 +585,21 @@ RE::BGSVoiceType* GetVoiceType(RE::StaticFunctionTag*, RE::Actor* actor)
     return voiceType;
 }
 
+// The character riding the mount (eg a horse), or none if nobody is
+RE::Actor* GetMountRider(RE::StaticFunctionTag*, RE::Actor* mount)
+{
+    if (mount == nullptr)
+    {
+        return nullptr;
+    }
+    RE::NiPointer<RE::Actor> rider;
+    if (mount->GetMountedBy(rider) == false)
+    {
+        return nullptr;
+    }
+    return rider.get();
+}
+
 void SetVoiceType(RE::StaticFunctionTag*, RE::Actor* actor, RE::BGSVoiceType* voice)
 {
     RE::TESActorBase* actorBase = actor->GetActorBase();
@@ -780,6 +795,7 @@ bool Bind(RE::BSScript::IVirtualMachine* vm)
     vm->RegisterFunction("setNestedDictionariesArray", className, setNestedDictionariesArrayRelay);
     vm->RegisterFunction("TakeScreenShot", className, TakeScreenShot);
     vm->RegisterFunction("GetVoiceType", className, GetVoiceType);
+    vm->RegisterFunction("GetMountRider", className, GetMountRider);
     vm->RegisterFunction("SetVoiceType", className, SetVoiceType);
     vm->RegisterFunction("RenameScreenshot", className, RenameScreenshot);
     vm->RegisterFunction("SetScreenshotMessageVisible", className, SetScreenshotMessageVisible);

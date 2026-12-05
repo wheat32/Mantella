@@ -29,7 +29,7 @@ Actor akSpeaker = akSpeakerRef as Actor
         Actor[] actors = new Actor[1]
         actors[0] = akspeaker
         if(conversation.IsRunning())
-            (conversation as MantellaConversation).RemoveActorsFromConversation(actors)
+            (conversation as MantellaConversation).DismissActorsFromConversation(actors)
         EndIf
 	endif	
 ;END CODE

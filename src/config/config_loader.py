@@ -96,6 +96,11 @@ class ConfigLoader:
         self.__update_config_values_from_current_state()
         self.__has_any_value_changed = False
     
+    def mark_as_changed(self) -> None:
+        """Has Mantella set its services up again the next time the game asks for something, as it does after a setting was changed.
+        For changes outside of the settings that the services depend on, eg a new API key"""
+        self.__has_any_value_changed = True
+
     def __on_config_value_change(self):
         self.__has_any_value_changed = True
         if not self.__is_initial_load:

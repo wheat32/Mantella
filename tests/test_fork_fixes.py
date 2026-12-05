@@ -1019,3 +1019,102 @@ def test_permitted_amount():
     amount = _Conversation.get_permitted_amount
     assert amount(1) == 1 and amount('2') == 2 and amount(3.0) == 3
     assert amount(None) == 0 and amount(0) == 0 and amount(-4) == 0 and amount('some') == 0 and amount(True) == 0
+
+
+def test_secret_key_file(tmp_path, monkeypatch):
+    import pytest
+    from pathlib import Path
+    from src.secret_key_file import SecretKeyFile
+    mod_folder, exe_folder = tmp_path / 'mod', tmp_path / 'exe'
+    mod_folder.mkdir()
+    exe_folder.mkdir()
+    monkeypatch.setattr(SecretKeyFile, 'get_folders', staticmethod(lambda: [mod_folder, exe_folder]))
+    monkeypatch.setattr('src.llm.client_base.Path', lambda *parts: exe_folder if parts == ('.',) else Path(*parts))
+    monkeypatch.setattr('src.utils.resolve_path', lambda: str(mod_folder / 'SKSE' / 'Plugins' / 'MantellaSoftware'))
+
+    assert SecretKeyFile.is_key_missing('OpenRouter')
+    assert not SecretKeyFile.is_key_missing('http://127.0.0.1:5001/v1') # a model on this computer needs no key
+    assert not SecretKeyFile.is_key_missing('')
+
+    with pytest.raises(ValueError):
+        SecretKeyFile.save('  \n ')
+    assert not (mod_folder / 'GPT_SECRET_KEY.txt').exists()
+
+    # with no file yet, it is created in the mod folder. What comes along when copying a key is left out
+    assert SecretKeyFile.save('  sk-or-\n123 \n') == mod_folder / 'GPT_SECRET_KEY.txt'
+    assert (mod_folder / 'GPT_SECRET_KEY.txt').read_text(encoding='utf-8') == 'sk-or-123\n'
+    assert not SecretKeyFile.is_key_missing('OpenRouter')
+
+    # an empty file that is there already is the one that is filled in
+    (mod_folder / 'GPT_SECRET_KEY.txt').unlink()
+    (exe_folder / 'GPT_SECRET_KEY.txt').write_text('')
+    assert SecretKeyFile.is_key_missing('OpenRouter')
+    assert SecretKeyFile.save('sk-456') == exe_folder / 'GPT_SECRET_KEY.txt'
+    assert not SecretKeyFile.is_key_missing('OpenRouter')
+
+
+def test_config_can_be_marked_as_changed(default_config):
+    default_config.update_config_loader_with_changed_config_values()
+    assert not default_config.has_any_config_value_changed
+    default_config.mark_as_changed()
+    assert default_config.has_any_config_value_changed
+
+
+def test_response_is_written_again_when_someone_joins_while_it_is_written(default_conversation, monkeypatch):
+    """Someone joining restarts the prompt and stops the response being written. What the player said last still gets its answer"""
+    from src.llm.messages import AssistantMessage, UserMessage
+    conversation = default_conversation
+    conversation._Conversation__update_conversation_type() # sets the prompt up, as the first context update does
+    messages = conversation._Conversation__messages
+    restarted = []
+    monkeypatch.setattr(conversation, '_Conversation__start_generating_npc_sentences', lambda *args, **kwargs: restarted.append(True))
+
+    def set_thread(alive: bool):
+        states = [alive] # alive when asked the first time, stopped from then on
+        conversation._Conversation__generation_thread = _Namespace(is_alive=lambda: states.pop() if states else False)
+
+    assert _Conversation.is_response_owed(UserMessage(conversation.context.config, "Hello", "Nick", False))
+    assert not _Conversation.is_response_owed(AssistantMessage(conversation.context.config))
+
+    messages.add_message(UserMessage(conversation.context.config, "Was that your doing?", "Nick", False))
+    set_thread(alive=False) # nothing was being written: the game asks for the next step itself
+    conversation._Conversation__update_conversation_type()
+    assert restarted == []
+
+    set_thread(alive=True)
+    conversation._Conversation__update_conversation_type()
+    assert restarted == [True]
+
+    messages.add_message(AssistantMessage(conversation.context.config)) # the NPC has started to answer already
+    set_thread(alive=True)
+    conversation._Conversation__update_conversation_type()
+    assert restarted == [True]
+
+
+def test_list_passed_as_text_is_unwrapped():
+    from src.actions.function_manager import FunctionManager
+    params = {'source': {'type': 'array'}, 'name': {'type': 'string'}}
+    unwrap = FunctionManager.unwrap_list_arguments
+    assert unwrap({'source': '["hunter"]', 'name': '[x]'}, params) == {'source': ['hunter'], 'name': '[x]'}
+    assert unwrap({'source': ['hunter']}, params) == {'source': ['hunter']}
+    assert unwrap({'source': '[not json'}, params) == {'source': '[not json'}
+
+
+def test_player_ending_the_conversation_from_the_game_gets_a_spoken_goodbye(default_game_manager):
+    calls = []
+    def continue_conversation():
+        return _consts.KEY_REPLYTYPE_PLAYERTALK, None
+    talk = _Namespace(
+        initiate_end_sequence=lambda: calls.append('goodbye'),
+        resume_after_interrupting_action=lambda: False,
+        continue_conversation=continue_conversation,
+    )
+    default_game_manager._GameStateManager__talk = talk
+    default_game_manager._GameStateManager__update_context = lambda json: None
+
+    # an ordinary request asks for no goodbye
+    default_game_manager.continue_conversation({})
+    assert calls == []
+
+    default_game_manager.continue_conversation({_consts.KEY_CONTINUECONVERSATION_SAYGOODBYE: True})
+    assert calls == ['goodbye']

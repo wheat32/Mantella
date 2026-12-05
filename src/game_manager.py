@@ -182,6 +182,10 @@ class GameStateManager:
 
         self.__update_context(input_json)
 
+        if input_json.get(comm_consts.KEY_CONTINUECONVERSATION_SAYGOODBYE):
+            logger.log(23, 'The player ended the conversation from the game. Saying goodbye...')
+            self.__talk.initiate_end_sequence()
+
         if self.__talk.resume_after_interrupting_action():
             logger.log(23, "Resuming conversation after interrupting action result")
 
