@@ -18,13 +18,14 @@ for package in ['gradio', 'gradio_client', 'faster_whisper', 'moonshine_onnx', '
         print(f'WARNING: could not collect files of {package}: {e}')
 
 # Packages that look up their own (or their plugins') installed metadata at runtime
-for distribution in ['anthropic', 'gradio', 'gradio_client', 'huggingface_hub', 'tokenizers', 'tqdm', 'requests', 'regex', 'packaging', 'filelock', 'numpy', 'pyyaml']:
+for distribution in ['anthropic', 'gradio', 'gradio_client', 'huggingface_hub', 'tokenizers', 'tqdm', 'requests', 'regex', 'packaging', 'filelock', 'numpy', 'pyyaml',
+                     'opentelemetry-api']: # needed by the anthropic package. Mantella itself traces nothing
     try:
         datas += copy_metadata(distribution)
     except Exception as e:
         print(f'WARNING: could not copy metadata of {distribution}: {e}')
 
-for package in ['src', 'moonshine_onnx', 'sounddevice', 'anthropic']:
+for package in ['src', 'opentelemetry', 'moonshine_onnx', 'sounddevice', 'anthropic']:
     hiddenimports += collect_submodules(package)
 
 a = Analysis(
