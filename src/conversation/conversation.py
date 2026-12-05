@@ -315,6 +315,11 @@ class Conversation:
         return taken_names
 
     @staticmethod
+    def is_response_owed(last_message: Any) -> bool:
+        """Whether the conversation stands at something that was said to the NPCs and that none of them has answered yet"""
+        return isinstance(last_message, UserMessage)
+
+    @staticmethod
     def get_permitted_amount(amount: Any) -> int:
         """How many of each belonging an NPC lets the player take, as the LLM gave it. 0 for no limit"""
         try:
@@ -538,6 +543,8 @@ class Conversation:
         """
         # If the conversation can proceed for the first time, it starts and we add the system_message with the prompt
         if not self.__has_already_ended:
+            # Someone joining or leaving restarts the prompt. A response that was being written at that moment is thrown away
+            was_responding = self.__generation_thread is not None and self.__generation_thread.is_alive()
             self.__stop_generation()
             self.__sentences.clear()
             
@@ -554,6 +561,10 @@ class Conversation:
             else:
                 self.__conversation_type.adjust_existing_message_thread(new_prompt, self.__messages)
                 self.__messages.reload_message_thread(new_prompt, self.__llm_client.is_too_long, self.TOKEN_LIMIT_RELOAD_MESSAGES)
+                if was_responding and self.is_response_owed(self.__messages.get_last_message()):
+                    # What was said last has not been answered yet: the response is written again, with the new prompt
+                    logger.log(23, 'The characters in the conversation changed while a response was being written. Writing it again...')
+                    self.__start_generating_npc_sentences()
 
     @utils.time_it
     def update_game_events(self, message: UserMessage) -> UserMessage:

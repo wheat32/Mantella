@@ -363,3 +363,33 @@
     opacity: 0.7;
     margin-top: 4px;
 }
+
+/* The dialog that asks for the API key: a card in the middle of a dimmed page */
+#mantella-key-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.6);
+    border: none;
+    border-radius: 0;
+}
+
+/* Gradio hides a component with this class, which the rule above would otherwise override */
+#mantella-key-modal.hide {
+    display: none;
+}
+
+#mantella-key-modal .mantella-key-card {
+    flex: 0 1 520px;
+    max-width: 520px;
+    padding: 20px;
+    gap: 12px;
+    background: var(--background-fill-primary);
+    border: 1px solid var(--border-color-primary);
+    border-radius: 10px;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}

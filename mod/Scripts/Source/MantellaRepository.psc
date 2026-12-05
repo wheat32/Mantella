@@ -416,6 +416,13 @@ endfunction
 ; (if enabled in the MCM) the closest one within the configured distance who is on screen
 Actor Function GetFreeFlowTarget()
     Actor target = (Game.GetCurrentCrosshairRef() as Actor)
+    if target
+        ; Looking at someone on horseback usually puts the crosshair on the horse: the player is talking to its rider
+        Actor rider = SKSE_HTTP.GetMountRider(target)
+        if rider
+            target = rider
+        endIf
+    endIf
     if !target
         if !freeFlowUseNearest
             return None
@@ -431,6 +438,9 @@ Actor Function GetFreeFlowTarget()
     endIf
     if target == PlayerRef || target.IsDead() || target.IsHostileToActor(PlayerRef)
         return None
+    endIf
+    if !(Quest.GetQuest("MantellaConversation") as MantellaConversation).CanTalk(target)
+        return None ; an animal
     endIf
     return target
 EndFunction

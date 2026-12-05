@@ -14,6 +14,7 @@ from src.update_check import get_update_check, NewRelease
 from src.wine import to_host_path
 from src.config.definitions.tts_definitions import TTSDefinitions
 from src.setup import MantellaSetup
+from src.secret_key_file import SecretKeyFile
 from src.config.definitions.game_definitions import GameEnum
 import src.utils as utils
 
@@ -42,6 +43,7 @@ class StartUI(routeable):
                 gr.HTML(self.get_prerelease_banner_html(utils.get_version(), prerelease_label))
             # filled in once GitHub has answered (see __show_update_notice), hidden if there is nothing newer
             update_notice = gr.HTML("", visible=False)
+            self.__generate_secret_key_prompt(main_block)
             # with gr.Tab("Settings") as tabs:
             settings_page = self.__generate_settings_page()
             # Options that configure the XTTS server Mantella starts itself are meaningless if XTTS runs on another machine
@@ -61,6 +63,51 @@ class StartUI(routeable):
                 gr.HTML(self.get_footer_html(utils.get_version()))
             main_block.load(self.__show_update_notice, None, update_notice)
         return main_block
+
+    def __generate_secret_key_prompt(self, main_block: gr.Blocks) -> None:
+        """A dialog over the page that asks for the API key when the selected LLM service needs one and none is saved.
+        It is checked for each time the page is loaded"""
+        with gr.Group(visible=False, elem_id="mantella-key-modal") as modal:
+            with gr.Column(elem_classes="mantella-key-card"):
+                message = gr.Markdown("")
+                key_input = gr.Textbox(label="API key", type="password", placeholder="Paste or type your key", lines=1, max_lines=1, elem_id="mantella-key-input")
+                with gr.Row():
+                    save_button = gr.Button("Save key", variant="primary")
+                    later_button = gr.Button("Not now")
+
+        def show_if_key_is_missing():
+            service = str(getattr(self._config, 'llm_api', '') or '')
+            try:
+                is_missing = SecretKeyFile.is_key_missing(service)
+            except Exception as e:
+                logger.debug(f'Could not check whether an API key is saved: {e}')
+                is_missing = False
+            return gr.update(visible=is_missing), self.get_secret_key_message(service)
+
+        def save_key(key: str):
+            try:
+                SecretKeyFile.save(key)
+            except ValueError:
+                gr.Warning('Enter your API key first.')
+                return gr.update(visible=True), key
+            except OSError as e:
+                gr.Warning(f'The key could not be saved: {e}')
+                return gr.update(visible=True), key
+            self._config.mark_as_changed() # the LLM services are set up again with the new key
+            gr.Info('API key saved.')
+            return gr.update(visible=False), ''
+
+        main_block.load(show_if_key_is_missing, None, [modal, message])
+        save_button.click(save_key, key_input, [modal, key_input])
+        key_input.submit(save_key, key_input, [modal, key_input])
+        later_button.click(lambda: gr.update(visible=False), None, modal)
+
+    @staticmethod
+    def get_secret_key_message(service: str) -> str:
+        return (f"### An API key is needed\n"
+                f"Mantella has no key for **{service}**, the service selected under `Large Language Model`. Without one, NPCs cannot respond.\n\n"
+                f"Paste your key below. It is saved as `{SecretKeyFile.FILE_NAME}` in your Mantella mod folder and stays on this computer. "
+                f"If you run a model on your own computer instead, choose `Not now` and select that service in the settings.")
 
     def __show_update_notice(self):
         if not getattr(self._config, 'check_for_updates', True):

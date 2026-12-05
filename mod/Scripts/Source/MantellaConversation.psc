@@ -47,6 +47,9 @@ string _endReason = "" ; why the conversation is about to end, if it is not the 
 bool _waitingForActionResponse = true
 int _actionResponseTimeout = 0
 bool _playerInputPending = false
+; The player ended the conversation from the game, and Mantella still has to be asked for the NPC's goodbye
+bool _sayGoodbyePending = false
+bool _sayGoodbyeRequested = false
 
 event OnInit()
     RegisterForConversationEvents()
@@ -212,8 +215,10 @@ function StartConversation(Actor[] actorsToStartConversationWith)
     
     AddActors(actorsToStartConversationWith)
 
-    if(actorsToStartConversationWith.Length < 2)
+    ; Counted after adding: animals are left out, so a conversation with only an animal does not start
+    if(actorsToStartConversationWith.Length < 2 || Participants.GetSize() < 2)
         Debug.Notification("Not enough characters to start a conversation.")
+        CleanupConversation()
         return
     endIf
     
@@ -258,6 +263,41 @@ EndFunction
 
 Function RemoveActorsFromConversation(Actor[] actorsToRemove)
     RemoveActors(actorsToRemove)  
+EndFunction
+
+; Removes actors because the player chose to (dialogue option or spell).
+; If that leaves nobody to talk to, the NPC says goodbye out loud before the conversation ends
+Function DismissActorsFromConversation(Actor[] actorsToRemove)
+    int remaining = Participants.GetSize()
+    int i = 0
+    While (i < actorsToRemove.Length)
+        If (actorsToRemove[i] && Participants.HasForm(actorsToRemove[i]))
+            remaining -= 1
+        EndIf
+        i += 1
+    EndWhile
+    If (remaining < Participants.GetSize() && remaining < 2 && IsPlayerInConversation() && !_hasBeenStopped)
+        RequestGoodbye()
+    Else
+        RemoveActors(actorsToRemove)
+    EndIf
+EndFunction
+
+Function RequestGoodbye()
+    If (_sayGoodbyeRequested)
+        ; Asked a second time: end right away instead of waiting for the goodbye
+        EndConversation()
+        return
+    EndIf
+    _sayGoodbyeRequested = true
+    _sayGoodbyePending = true
+    If (_does_accept_player_input)
+        ; Nothing is on its way to Mantella while the game waits for the player, so ask now
+        _does_accept_player_input = false
+        ClearRepeatingMessage()
+        RequestContinueConversation()
+    EndIf
+    ; Otherwise the request goes out with the next message to Mantella
 EndFunction
 
 Function SetIsTalking(bool isTalking)
@@ -306,6 +346,8 @@ function ContinueConversation(string nextAction, int handle)
     _awaitingPushToTalk = false
     if(nextAction == mConsts.KEY_REPLYTTYPE_STARTCONVERSATIONCOMPLETED)
         _hasBeenStopped = false
+        _sayGoodbyePending = false
+        _sayGoodbyeRequested = false
         ; With game screenshots enabled in Mantella, the game takes a screenshot for every response and reports each one
         SKSE_HTTP.SetScreenshotMessageVisible(repository.showScreenshotMessages)
         if(SKSE_HTTP.hasKey(handle,mConsts.KEY_STARTCONVERSATION_USENARRATOR))
@@ -323,6 +365,10 @@ function ContinueConversation(string nextAction, int handle)
         int npcTalkHandle = SKSE_HTTP.getNestedDictionary(handle, mConsts.KEY_REPLYTYPE_NPCTALK)
         ; Debug.Trace((Utility.GetCurrentRealTime() - httpReceivedTime) + " seconds to get NPC talk handle", 2)
         ProcessNpcSpeak(npcTalkHandle)
+        RequestContinueConversation()
+    elseIf(_sayGoodbyePending && (nextAction == mConsts.KEY_REPLYTYPE_PLAYERTALK || nextAction == mConsts.KEY_REQUESTTYPE_TTS || nextAction == mConsts.KEY_REPLYTYPE_INTERRUPTED))
+        ; The player ended the conversation in the meantime: ask for the goodbye instead of more input
+        ClearRepeatingMessage()
         RequestContinueConversation()
     elseIf(nextAction == mConsts.KEY_REPLYTYPE_PLAYERTALK)
         _does_accept_player_input = True
@@ -368,6 +414,11 @@ function RequestContinueConversation(bool updateInGameEvents = false)
         ; the same topic ID is re-sent on the next request instead of being skipped,
         ; keeping the alternation in sync with what was last heard in-game
         SKSE_HTTP.setInt(handle, mConsts.KEY_CONTINUECONVERSATION_TOPICINFOFILE, GetNextTopicID())
+
+        if _sayGoodbyePending
+            _sayGoodbyePending = false
+            SKSE_HTTP.setBool(handle, "mantella_say_goodbye", true)
+        endIf
 
         if(_extraRequestActions && _extraRequestActions.Length > 0)
             ;Debug.Notification("_extraRequestActions contains items. Sending them along with continue!")
@@ -639,6 +690,8 @@ Function CleanupConversation()
     _lastTopicInfo = 0
     _cachedNearbyActors = None
     _playerInputPending = false
+    _sayGoodbyePending = false
+    _sayGoodbyeRequested = false
     ;SKSE_HTTP.clearAllDictionaries()
     If (MantellaConversationParticipantsQuest.IsRunning())
         MantellaConversationParticipantsQuest.Stop()
@@ -1005,13 +1058,35 @@ Function CauseReassignmentOfParticipantAlias()
     MantellaConversationParticipantsQuest.Start()
 EndFunction
 
+; Whether a conversation can be held with the actor. Animals (horses, cows, dogs, chickens, skeevers, wolves, rabbits, ...) cannot talk,
+; unlike people and intelligent creatures such as dragons. The game marks animals with the keyword ActorTypeAnimal
+bool Function CanTalk(Actor target)
+    if !target
+        return false
+    endIf
+    if target == PlayerRef
+        return true
+    endIf
+    Race targetRace = target.GetRace()
+    ; Barbas is marked as an animal by the game, but he talks
+    if targetRace == (Game.GetFormFromFile(0x000CD657, "Skyrim.esm") as Race)
+        return true
+    endIf
+    ; Death hounds are not marked as animals by the game, but they are beasts
+    if targetRace == (Game.GetFormFromFile(0x0000C5F0, "Dawnguard.esm") as Race) || targetRace == (Game.GetFormFromFile(0x00003D02, "Dawnguard.esm") as Race)
+        return false
+    endIf
+    Keyword animalKeyword = Keyword.GetKeyword("ActorTypeAnimal")
+    return !(animalKeyword && target.HasKeyword(animalKeyword))
+EndFunction
+
 Function AddActors(Actor[] actorsToAdd)
     int i = 0
     Form[] actorsAdded = Utility.CreateFormArray(0)
     While i < actorsToAdd.Length
         Actor possibleNewActor = actorsToAdd[i]
         int pos = Participants.Find(possibleNewActor)
-        if(pos < 0)
+        if(pos < 0 && CanTalk(possibleNewActor))
             Participants.AddForm(possibleNewActor)
             possibleNewActor.AddToFaction(MantellaConversationParticipantsFaction)
             actorsAdded = Utility.ResizeFormArray(actorsAdded, actorsAdded.Length + 1)

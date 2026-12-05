@@ -87,6 +87,8 @@ Int Function ReportTheft(Actor owner) global native
 ; Whether an item the player carries belongs to the actor (or a faction they are in)
 Bool Function IsItemOwnedBy(Form item, Actor owner) global native
 VoiceType Function GetVoiceType(Actor actor) global native
+; The character riding the mount (eg a horse), or None if nobody is
+Actor Function GetMountRider(Actor mount) global native
 Function SetVoiceType(Actor actor, VoiceType voice) global native
 VoiceType Function GetRaceDefaultVoiceType(Actor actor) global native
 Function SetRaceDefaultVoiceType(Actor actor, VoiceType voice) global native

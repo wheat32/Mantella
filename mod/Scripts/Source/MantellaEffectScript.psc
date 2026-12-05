@@ -7,6 +7,12 @@ event OnEffectStart(Actor target, Actor caster)
     Actor[] actors = new Actor[2]
     actors[0] = caster
     actors[1] = target
+    if !conversation.CanTalk(target) || !conversation.CanTalk(caster)
+        if caster == Game.GetPlayer()
+            Debug.Notification(target.GetDisplayName() + " cannot talk.")
+        endIf
+        return
+    endIf
     if(!conversation.IsRunning())
         ; A conversation between two NPCs (radiant dialogue) starts quietly, unless its messages are enabled in the mod menu
         Actor player = Game.GetPlayer()
