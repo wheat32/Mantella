@@ -962,3 +962,60 @@ def test_npcs_are_told_that_agreeing_to_share_takes_the_action():
     with_action = Context.get_owned_items_description('Aranwe', ['Salmon (4)'], can_permit_taking=True)
     assert with_action.startswith('Belongs to Aranwe nearby: Salmon (4).') and 'Saying yes is not enough' in with_action and 'PermitTaking' in with_action
     assert Context.get_owned_items_description('Aranwe', [], can_permit_taking=True) == ''
+
+
+from types import SimpleNamespace as _Namespace
+from src.conversation.conversation import Conversation as _Conversation
+from src.http.communication_constants import communication_constants as _consts
+from src.llm.sentence import Sentence as _Sentence
+
+
+def test_conversation_end_is_handled_by_the_game_manager(default_game_manager):
+    """Called on an instance, as ending a conversation does: this used to fail, so that no conversation was ever saved"""
+    assert default_game_manager.is_from_another_play_session(1234, 5678)
+    assert not default_game_manager.is_from_another_play_session(1234, 1234)
+
+
+def test_request_that_fails_is_logged_and_answered(default_mantella_route, monkeypatch, caplog):
+    def fail(received_json):
+        raise TypeError('something broke')
+    monkeypatch.setattr(default_mantella_route, '_mantella_route__process_request', fail)
+    discarded = []
+    default_mantella_route._mantella_route__game = _Namespace(discard_conversation=lambda: discarded.append(True))
+
+    # the game has ended the conversation on its side: it is told so, and nothing is left open in Mantella
+    reply = default_mantella_route._handle_request({_consts.KEY_REQUESTTYPE: _consts.KEY_REQUESTTYPE_ENDCONVERSATION})
+    assert reply == {_consts.KEY_REPLYTYPE: _consts.KEY_REPLYTYPE_ENDCONVERSATION}
+    assert discarded == [True]
+    assert 'something broke' in caplog.text and 'Traceback' in caplog.text
+
+    reply = default_mantella_route._handle_request({_consts.KEY_REQUESTTYPE: _consts.KEY_REQUESTTYPE_CONTINUECONVERSATION})
+    assert reply[_consts.KEY_REPLYTYPE] == 'error' and 'something broke' in reply['mantella_message']
+    assert discarded == [True]
+
+
+def test_npc_that_ends_the_conversation_after_speaking_says_no_second_goodbye(default_conversation, example_skyrim_npc_character, monkeypatch):
+    from src.llm.sentence_queue import SentenceQueue
+    conversation = default_conversation
+    queue: SentenceQueue = conversation._Conversation__sentences
+    monkeypatch.setattr(conversation.context.npcs_in_conversation.__class__, 'last_added_character', property(lambda self: example_skyrim_npc_character))
+    spoken = []
+    def generate_sentence(content):
+        spoken.append(content.text)
+        return _Sentence(content, "", 0)
+    monkeypatch.setattr(conversation._Conversation__output_manager, 'generate_sentence', generate_sentence)
+
+    conversation.initiate_end_sequence(say_goodbye=False)
+    sentence = queue.get_next_sentence()
+    assert spoken == [] and sentence.text == "" and sentence.actions == [{'identifier': _consts.ACTION_ENDCONVERSATION}]
+
+    conversation.initiate_end_sequence()
+    sentence = queue.get_next_sentence()
+    assert spoken == [conversation.context.config.goodbye_npc_response]
+    assert sentence.actions == [{'identifier': _consts.ACTION_ENDCONVERSATION}]
+
+
+def test_permitted_amount():
+    amount = _Conversation.get_permitted_amount
+    assert amount(1) == 1 and amount('2') == 2 and amount(3.0) == 3
+    assert amount(None) == 0 and amount(0) == 0 and amount(-4) == 0 and amount('some') == 0 and amount(True) == 0

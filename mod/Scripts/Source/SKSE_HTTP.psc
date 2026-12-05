@@ -76,7 +76,7 @@ String[] Function GetNearbyObjects(Actor center, Float maxDistanceMeters, Int ma
 String[] Function GetOwnedItemsNearby(Actor owner, Float maxDistanceMeters, Int maxCount) global native
 ; Makes the player the owner of the actor's items within the distance whose names are listed, so that taking them is not stealing.
 ; Returns how many items the player may now take
-Int Function AllowTakingOwnedItems(Actor owner, String[] itemNames, Float maxDistanceMeters) global native
+Int Function AllowTakingOwnedItems(Actor owner, String[] itemNames, Float maxDistanceMeters, Int maxPerItem = 0) global native
 ; Notes what the actor carries, before their inventory is opened to the player (see GetTakenItems)
 Function RememberInventory(Actor owner) global native
 ; What the player took from the actor since RememberInventory, eg "a Silver Ring (worth 60, precious: jewelry)"

@@ -292,8 +292,8 @@ class GameStateManager:
         else:
             return {comm_consts.KEY_REPLYTYPE: comm_consts.KEY_REPLYTYPE_NPCTALK}
 
-    @utils.time_it
     @staticmethod
+    @utils.time_it
     def is_from_another_play_session(conversation_play_session: Any, request_play_session: Any) -> bool:
         """Whether a request comes from a game that has been loaded since the conversation started: the mod picks a new play session
         number each time a save is loaded. Unknown numbers (eg from older versions of the mod) never count as different"""
@@ -317,6 +317,19 @@ class GameStateManager:
         self.__conversation_play_session = None
         runtime_state.set_conversation_active(False)
 
+    def discard_conversation(self) -> None:
+        """Drops the open conversation without saving it. Only for when ending it properly has failed: the next conversation
+        must not find the broken one still open"""
+        self.__talk = None
+        self.__conversation_play_session = None
+        runtime_state.set_conversation_active(False)
+        if self.__stt:
+            try:
+                self.__stt.stop_listening()
+                self.__stt.start_idle_capture()
+            except Exception as e:
+                logger.warning(f'Could not reset the mic after a conversation that failed to end: {e}')
+
     def end_conversation(self, input_json: dict[str, Any]) -> dict[str, Any]:
         if(self.__talk):
             # Extract end timestamp from game client
@@ -324,7 +337,9 @@ class GameStateManager:
             if input_json.get(comm_consts.KEY_ENDCONVERSATION_REASON) == comm_consts.ENDCONVERSATION_REASON_PLAYERLEFT:
                 # the player walked away: the NPCs remember that, and can mind it (or not) the next time they meet the player
                 self.__talk.note_player_walked_away()
+            logger.debug(f"Ending the conversation (game time {end_timestamp}, reason: {input_json.get(comm_consts.KEY_ENDCONVERSATION_REASON) or 'none given'})")
             self.__end_open_conversation(input_json, end_timestamp)
+            logger.debug("The conversation has ended")
             if self.__stt:
                 self.__stt.start_idle_capture()
 
