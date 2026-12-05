@@ -33,7 +33,6 @@ from src.tts.synthesization_options import SynthesizationOptions
 from src.tts.tts_factory import parse_tts_service, create_tts
 from src.config.definitions.tts_definitions import TTSEnum
 from src.config.definitions.game_definitions import GameEnum
-from src.telemetry.telemetry import create_span_from_thread
 from src.games.gameable import Gameable
 from typing import Any, Callable
 
@@ -296,294 +295,292 @@ class ChatManager:
     @utils.time_it
     async def process_response(self, active_character: Character, blocking_queue: SentenceQueue, messages : message_thread, characters: Characters, actions: list[Action], tools: list[dict] | None, game: Gameable | None = None):
         """Stream response from LLM one sentence at a time"""
-        with create_span_from_thread("process_response") as span:
-            span.set_attribute("active_character.name", active_character.name)
 
-            raw_response: str = ''  # Track the raw response
-            first_token = True
-            first_sentence = True
-            parsed_sentence: SentenceContent | None = None
-            pending_sentence: SentenceContent | None = None
-            self.__is_first_sentence = True
-            self.__contains_player_character = characters.contains_player_character()
-            is_multi_npc = characters.contains_multiple_npcs()
-            max_response_sentences = self.__config.max_response_sentences_single if not is_multi_npc else self.__config.max_response_sentences_multi
-            max_retries = 5
-            retries = 0
+        raw_response: str = ''  # Track the raw response
+        first_token = True
+        first_sentence = True
+        parsed_sentence: SentenceContent | None = None
+        pending_sentence: SentenceContent | None = None
+        self.__is_first_sentence = True
+        self.__contains_player_character = characters.contains_player_character()
+        is_multi_npc = characters.contains_multiple_npcs()
+        max_response_sentences = self.__config.max_response_sentences_single if not is_multi_npc else self.__config.max_response_sentences_multi
+        max_retries = 5
+        retries = 0
 
-            parser_chain: list[output_parser] = [
-                change_character_parser(characters, actions),
-                italics_parser()]
-            if self.__config.narration_handling != NarrationHandlingEnum.DEACTIVATE_HANDLING_OF_NARRATIONS:
-                parser_chain.append(narration_parser(self.__config.narration_start_indicators, self.__config.narration_end_indicators, 
-                                                    self.__config.speech_start_indicators, self.__config.speech_end_indicators))
-            parser_chain.extend([
-                sentence_end_parser(),
-                actions_parser(actions),
-                sentence_length_parser(self.__config.number_words_tts),
-                max_count_sentences_parser(max_response_sentences, not characters.contains_player_character(), self.__config.narration_handling == NarrationHandlingEnum.CUT_NARRATIONS)
-            ])
+        parser_chain: list[output_parser] = [
+            change_character_parser(characters, actions),
+            italics_parser()]
+        if self.__config.narration_handling != NarrationHandlingEnum.DEACTIVATE_HANDLING_OF_NARRATIONS:
+            parser_chain.append(narration_parser(self.__config.narration_start_indicators, self.__config.narration_end_indicators, 
+                                                self.__config.speech_start_indicators, self.__config.speech_end_indicators))
+        parser_chain.extend([
+            sentence_end_parser(),
+            actions_parser(actions),
+            sentence_length_parser(self.__config.number_words_tts),
+            max_count_sentences_parser(max_response_sentences, not characters.contains_player_character(), self.__config.narration_handling == NarrationHandlingEnum.CUT_NARRATIONS)
+        ])
 
-            cut_indicators: set[str] = set()
-            for parser in parser_chain:
-                indicators = parser.get_cut_indicators()
-                for i in indicators:
-                    cut_indicators.add(i)
-            accumulator: sentence_accumulator = sentence_accumulator(list(cut_indicators))
+        cut_indicators: set[str] = set()
+        for parser in parser_chain:
+            indicators = parser.get_cut_indicators()
+            for i in indicators:
+                cut_indicators.add(i)
+        accumulator: sentence_accumulator = sentence_accumulator(list(cut_indicators))
         
-            try:
-                current_sentence: str = ''
-                settings: sentence_generation_settings = sentence_generation_settings(active_character)
+        try:
+            current_sentence: str = ''
+            settings: sentence_generation_settings = sentence_generation_settings(active_character)
                 
-                # Loop until we get a text response
-                # (LLMs tend to either return text or tool selection(s), but not both at the same time.
-                # So if only tools are returned, a second call is needed for a verbal response)
-                has_text_response = False
-                current_tools = tools  # Start with tools enabled
-                collected_tool_calls = []
-                tool_calls_added_this_turn = False  # Track if tool calls have been used in this iteration
-                active_client = self._get_per_character_client(active_character) if not is_multi_npc else self.__client
+            # Loop until we get a text response
+            # (LLMs tend to either return text or tool selection(s), but not both at the same time.
+            # So if only tools are returned, a second call is needed for a verbal response)
+            has_text_response = False
+            current_tools = tools  # Start with tools enabled
+            collected_tool_calls = []
+            tool_calls_added_this_turn = False  # Track if tool calls have been used in this iteration
+            active_client = self._get_per_character_client(active_character) if not is_multi_npc else self.__client
 
-                while not has_text_response and retries < max_retries:
-                    response_stream = None
-                    waiting_for_tool_calls = False
-                    unspoken_text = ''
-                    try:
-                        start_time = time.time()
-                        response_stream = active_client.streaming_call(messages=messages, is_multi_npc=is_multi_npc, tools=current_tools)
-                        async for item in response_stream:
-                            if self.__stop_generation.is_set():
-                                break
-                            if not item:
-                                continue
-                            if waiting_for_tool_calls and not (isinstance(item, tuple) and len(item) == 2 and item[0] == "tool_calls"):
-                                # the NPC has said all they get to say. Only the actions that follow their words still count
-                                unspoken_text += str(item[1]) if isinstance(item, tuple) and len(item) == 2 else str(item)
-                                continue
+            while not has_text_response and retries < max_retries:
+                response_stream = None
+                waiting_for_tool_calls = False
+                unspoken_text = ''
+                try:
+                    start_time = time.time()
+                    response_stream = active_client.streaming_call(messages=messages, is_multi_npc=is_multi_npc, tools=current_tools)
+                    async for item in response_stream:
+                        if self.__stop_generation.is_set():
+                            break
+                        if not item:
+                            continue
+                        if waiting_for_tool_calls and not (isinstance(item, tuple) and len(item) == 2 and item[0] == "tool_calls"):
+                            # the NPC has said all they get to say. Only the actions that follow their words still count
+                            unspoken_text += str(item[1]) if isinstance(item, tuple) and len(item) == 2 else str(item)
+                            continue
 
-                            if first_token:
-                                logger.log(self.loglevel, f"LLM took {round(time.time() - start_time, 5)} seconds to respond")
-                                first_token = False
+                        if first_token:
+                            logger.log(self.loglevel, f"LLM took {round(time.time() - start_time, 5)} seconds to respond")
+                            first_token = False
                             
-                            # Handle different types of streaming data
-                            if isinstance(item, tuple) and len(item) == 2:
-                                item_type, item_data = item
+                        # Handle different types of streaming data
+                        if isinstance(item, tuple) and len(item) == 2:
+                            item_type, item_data = item
                                 
-                                if item_type == "content":
-                                    # Handle regular text content
-                                    has_text_response = True
-                                    content = item_data
-                                    raw_response += content
-                                    accumulator.accumulate(content)
-                                elif item_type == "tool_calls":
-                                    # Collect tool calls
-                                    collected_tool_calls = item_data
-                                    logger.log(23, f"Received {len(collected_tool_calls)} tool call(s)")
-                                    logger.debug(f"Tool calls as received: {collected_tool_calls}")
-                                    
-                                    # Add tool calls to message history
-                                    if not tool_calls_added_this_turn:
-                                        self._add_tool_calls_to_history(messages, collected_tool_calls)
-                                        tool_calls_added_this_turn = True
-                                    
-                                    # Parse tool calls
-                                    parsed_tools = FunctionManager.parse_function_calls(collected_tool_calls, characters, game)
-                                    
-                                    # Check if vision was requested - filter it out from game actions
-                                    vision_requested = any(
-                                        tool.get('identifier') == 'mantella_npc_vision' 
-                                        for tool in parsed_tools if isinstance(tool, dict)
-                                    )
-                                    if vision_requested:
-                                        logger.log(23, "Vision requested for next LLM call")
-                                        settings.vision_requested = True
-                                        # Remove vision from parsed_tools so it doesn't go to the game
-                                        parsed_tools = [t for t in parsed_tools if t.get('identifier') != 'mantella_npc_vision']
-                                    
-                                    # Check if listen was requested - filter it out from game actions
-                                    listen_requested = any(
-                                        tool.get('identifier') == 'mantella_npc_listen' 
-                                        for tool in parsed_tools if isinstance(tool, dict)
-                                    )
-                                    if listen_requested:
-                                        pause_seconds = FunctionManager.get_action_pause_seconds('mantella_npc_listen') or 10.0
-                                        logger.log(23, f"Listen action triggered: Pause threshold increased to {pause_seconds} seconds for one turn")
-                                        self.set_listen_requested(pause_seconds)
-                                        # Remove listen from parsed_tools so it doesn't go to the game
-                                        parsed_tools = [t for t in parsed_tools if t.get('identifier') != 'mantella_npc_listen']
-                                    
-                                    # Check if end conversation was requested - filter it out from game actions
-                                    end_conversation_requested = any(
-                                        tool.get('identifier') == 'mantella_end_conversation' 
-                                        for tool in parsed_tools if isinstance(tool, dict)
-                                    )
-                                    if end_conversation_requested:
-                                        logger.log(23, "End conversation action triggered via tool call")
-                                        self.set_end_conversation_requested()
-                                        # Remove end_conversation from parsed_tools so it doesn't go to the game directly
-                                        parsed_tools = [t for t in parsed_tools if t.get('identifier') != 'mantella_end_conversation']
-                                    
-                                    # Send actions immediately as an action-only sentence (if any remain after filtering)
-                                    if parsed_tools:
-                                        # If any of the actions require an in-game response, pause text generation
-                                        requires_followup = FunctionManager.any_action_requires_response(parsed_tools)
-                                        if requires_followup:
-                                            settings.interrupting_action = True
-                                            settings.stop_generation = True
-
-                                        logger.log(23, f"Parsed actions: {parsed_tools}")
-                                        action_only_sentence = SentenceContent(active_character, "", SentenceTypeEnum.SPEECH, True, parsed_tools)
-                                        blocking_queue.put(Sentence(action_only_sentence, "", 0))
-                            else:
-                                # Fallback for backward compatibility (if item is just a string)
+                            if item_type == "content":
+                                # Handle regular text content
                                 has_text_response = True
-                                content = item
+                                content = item_data
                                 raw_response += content
                                 accumulator.accumulate(content)
+                            elif item_type == "tool_calls":
+                                # Collect tool calls
+                                collected_tool_calls = item_data
+                                logger.log(23, f"Received {len(collected_tool_calls)} tool call(s)")
+                                logger.debug(f"Tool calls as received: {collected_tool_calls}")
+                                    
+                                # Add tool calls to message history
+                                if not tool_calls_added_this_turn:
+                                    self._add_tool_calls_to_history(messages, collected_tool_calls)
+                                    tool_calls_added_this_turn = True
+                                    
+                                # Parse tool calls
+                                parsed_tools = FunctionManager.parse_function_calls(collected_tool_calls, characters, game)
+                                    
+                                # Check if vision was requested - filter it out from game actions
+                                vision_requested = any(
+                                    tool.get('identifier') == 'mantella_npc_vision' 
+                                    for tool in parsed_tools if isinstance(tool, dict)
+                                )
+                                if vision_requested:
+                                    logger.log(23, "Vision requested for next LLM call")
+                                    settings.vision_requested = True
+                                    # Remove vision from parsed_tools so it doesn't go to the game
+                                    parsed_tools = [t for t in parsed_tools if t.get('identifier') != 'mantella_npc_vision']
+                                    
+                                # Check if listen was requested - filter it out from game actions
+                                listen_requested = any(
+                                    tool.get('identifier') == 'mantella_npc_listen' 
+                                    for tool in parsed_tools if isinstance(tool, dict)
+                                )
+                                if listen_requested:
+                                    pause_seconds = FunctionManager.get_action_pause_seconds('mantella_npc_listen') or 10.0
+                                    logger.log(23, f"Listen action triggered: Pause threshold increased to {pause_seconds} seconds for one turn")
+                                    self.set_listen_requested(pause_seconds)
+                                    # Remove listen from parsed_tools so it doesn't go to the game
+                                    parsed_tools = [t for t in parsed_tools if t.get('identifier') != 'mantella_npc_listen']
+                                    
+                                # Check if end conversation was requested - filter it out from game actions
+                                end_conversation_requested = any(
+                                    tool.get('identifier') == 'mantella_end_conversation' 
+                                    for tool in parsed_tools if isinstance(tool, dict)
+                                )
+                                if end_conversation_requested:
+                                    logger.log(23, "End conversation action triggered via tool call")
+                                    self.set_end_conversation_requested()
+                                    # Remove end_conversation from parsed_tools so it doesn't go to the game directly
+                                    parsed_tools = [t for t in parsed_tools if t.get('identifier') != 'mantella_end_conversation']
+                                    
+                                # Send actions immediately as an action-only sentence (if any remain after filtering)
+                                if parsed_tools:
+                                    # If any of the actions require an in-game response, pause text generation
+                                    requires_followup = FunctionManager.any_action_requires_response(parsed_tools)
+                                    if requires_followup:
+                                        settings.interrupting_action = True
+                                        settings.stop_generation = True
+
+                                    logger.log(23, f"Parsed actions: {parsed_tools}")
+                                    action_only_sentence = SentenceContent(active_character, "", SentenceTypeEnum.SPEECH, True, parsed_tools)
+                                    blocking_queue.put(Sentence(action_only_sentence, "", 0))
+                        else:
+                            # Fallback for backward compatibility (if item is just a string)
+                            has_text_response = True
+                            content = item
+                            raw_response += content
+                            accumulator.accumulate(content)
                             
-                            # Only process sentences if we have text content
-                            if has_text_response:
-                                while accumulator.has_next_sentence():
-                                    current_sentence = accumulator.get_next_sentence()
-                                    parsed_sentence: SentenceContent | None = None
-                                    # Apply parsers
-                                    for parser in parser_chain:
-                                        if not parsed_sentence:  # Try to extract a complete sentence
-                                            parsed_sentence, current_sentence = parser.cut_sentence(current_sentence, settings)
-                                        if parsed_sentence:  # Apply modifications if we already have a sentence
-                                            parsed_sentence, pending_sentence = parser.modify_sentence_content(parsed_sentence, pending_sentence, settings)
-                                        if settings.stop_generation:
-                                            break
+                        # Only process sentences if we have text content
+                        if has_text_response:
+                            while accumulator.has_next_sentence():
+                                current_sentence = accumulator.get_next_sentence()
+                                parsed_sentence: SentenceContent | None = None
+                                # Apply parsers
+                                for parser in parser_chain:
+                                    if not parsed_sentence:  # Try to extract a complete sentence
+                                        parsed_sentence, current_sentence = parser.cut_sentence(current_sentence, settings)
+                                    if parsed_sentence:  # Apply modifications if we already have a sentence
+                                        parsed_sentence, pending_sentence = parser.modify_sentence_content(parsed_sentence, pending_sentence, settings)
                                     if settings.stop_generation:
                                         break
-                                    accumulator.refuse(current_sentence)
-                                    # Process sentences from the parser chain
-                                    if parsed_sentence:
-                                        if not self.__config.narration_handling == NarrationHandlingEnum.CUT_NARRATIONS or parsed_sentence.sentence_type != SentenceTypeEnum.NARRATION:
-                                            if first_sentence:
-                                                logger.log(self.loglevel, f"LLM took {round(time.time() - start_time, 5)} seconds to return the first sentence")
-                                                first_sentence = False
-                                            new_sentence = self.generate_sentence(parsed_sentence)
-                                            blocking_queue.put(new_sentence)
-                                            parsed_sentence = None
                                 if settings.stop_generation:
-                                    # LLMs tend to speak first and call tools after. A response that is cut off here (eg at the maximum
-                                    # number of sentences) would lose those tool calls, so the rest of it is read for them, unspoken
-                                    if waiting_for_tool_calls or not self.should_wait_for_tool_calls(current_tools, collected_tool_calls, settings.interrupting_action, active_client):
-                                        break
-                                    waiting_for_tool_calls = True
-                                    logger.log(23, "The response was cut off after what the NPC said. Reading the rest of it for actions...")
-                                    continue
-                                if settings.interrupting_action:
-                                    # If there is an interrupting action, stop the generation after the next sentence
-                                    settings.stop_generation = True
-                        
-                        if waiting_for_tool_calls and not collected_tool_calls and not self.__stop_generation.is_set():
-                            logger.log(23, "No actions followed in the rest of the response")
-                        if unspoken_text.strip():
-                            logger.debug(f"Left unsaid from the rest of the response: {unspoken_text.strip()}")
-
-                        # Check if a second call is needed for a text response
-                        if collected_tool_calls and not has_text_response:
-                            # Skip second call if interrupting action detected - wait for game context instead
+                                    break
+                                accumulator.refuse(current_sentence)
+                                # Process sentences from the parser chain
+                                if parsed_sentence:
+                                    if not self.__config.narration_handling == NarrationHandlingEnum.CUT_NARRATIONS or parsed_sentence.sentence_type != SentenceTypeEnum.NARRATION:
+                                        if first_sentence:
+                                            logger.log(self.loglevel, f"LLM took {round(time.time() - start_time, 5)} seconds to return the first sentence")
+                                            first_sentence = False
+                                        new_sentence = self.generate_sentence(parsed_sentence)
+                                        blocking_queue.put(new_sentence)
+                                        parsed_sentence = None
+                            if settings.stop_generation:
+                                # LLMs tend to speak first and call tools after. A response that is cut off here (eg at the maximum
+                                # number of sentences) would lose those tool calls, so the rest of it is read for them, unspoken
+                                if waiting_for_tool_calls or not self.should_wait_for_tool_calls(current_tools, collected_tool_calls, settings.interrupting_action, active_client):
+                                    break
+                                waiting_for_tool_calls = True
+                                logger.log(23, "The response was cut off after what the NPC said. Reading the rest of it for actions...")
+                                continue
                             if settings.interrupting_action:
-                                logger.log(23, "Skipping second LLM call - waiting for action response from game")
-                                break
-                            
-                            # LLM chose tools but no text - need to make second call
-                            logger.log(23, f"Making second LLM call for text response...")
-                            
-                            # If vision was requested, enable it for the next call
-                            if settings.vision_requested:
-                                active_client.enable_vision_for_next_call()
-                            
-                            # Make second call without passing tools to ensure LLM generates text
-                            current_tools = None
-                            collected_tool_calls = []  # Reset for next iteration
-                            tool_calls_added_this_turn = False  # Reset for next iteration
-                            first_token = True  # Reset for timing the second call
-                            continue  # Loop again
+                                # If there is an interrupting action, stop the generation after the next sentence
+                                settings.stop_generation = True
                         
-                        # Store discarded character name so conversation can add corrective feedback as an in-game event
-                        if settings.discarded_character_name:
-                            self.__discarded_character_name = settings.discarded_character_name
-                            logger.log(self.loglevel, f"LLM addressed unrecognized character '{settings.discarded_character_name}'")
+                    if waiting_for_tool_calls and not collected_tool_calls and not self.__stop_generation.is_set():
+                        logger.log(23, "No actions followed in the rest of the response")
+                    if unspoken_text.strip():
+                        logger.debug(f"Left unsaid from the rest of the response: {unspoken_text.strip()}")
 
-                        break  # Got text response or hit an error, exit loop
+                    # Check if a second call is needed for a text response
+                    if collected_tool_calls and not has_text_response:
+                        # Skip second call if interrupting action detected - wait for game context instead
+                        if settings.interrupting_action:
+                            logger.log(23, "Skipping second LLM call - waiting for action response from game")
+                            break
+                            
+                        # LLM chose tools but no text - need to make second call
+                        logger.log(23, f"Making second LLM call for text response...")
+                            
+                        # If vision was requested, enable it for the next call
+                        if settings.vision_requested:
+                            active_client.enable_vision_for_next_call()
+                            
+                        # Make second call without passing tools to ensure LLM generates text
+                        current_tools = None
+                        collected_tool_calls = []  # Reset for next iteration
+                        tool_calls_added_this_turn = False  # Reset for next iteration
+                        first_token = True  # Reset for timing the second call
+                        continue  # Loop again
+                        
+                    # Store discarded character name so conversation can add corrective feedback as an in-game event
+                    if settings.discarded_character_name:
+                        self.__discarded_character_name = settings.discarded_character_name
+                        logger.log(self.loglevel, f"LLM addressed unrecognized character '{settings.discarded_character_name}'")
+
+                    break  # Got text response or hit an error, exit loop
                                 
-                    except Exception as e:
-                        retries += 1
-                        utils.play_error_sound()
-                        logger.error(f"Error while generating the response: {e}")
-                        # The interrupted response still holds the client's generation lock.
-                        # It has to be closed before trying again, or the retry would wait for that lock forever
-                        if response_stream is not None:
-                            try:
-                                await response_stream.aclose()
-                            except Exception as close_error:
-                                logger.debug(f"Could not close the interrupted response: {close_error}")
+                except Exception as e:
+                    retries += 1
+                    utils.play_error_sound()
+                    logger.error(f"Error while generating the response: {e}")
+                    # The interrupted response still holds the client's generation lock.
+                    # It has to be closed before trying again, or the retry would wait for that lock forever
+                    if response_stream is not None:
+                        try:
+                            await response_stream.aclose()
+                        except Exception as close_error:
+                            logger.debug(f"Could not close the interrupted response: {close_error}")
                         
-                        error_response = "I can't find the right words at the moment."
-                        new_sentence = self.generate_sentence(SentenceContent(active_character, error_response, SentenceTypeEnum.SPEECH, True))
-                        blocking_queue.put(new_sentence)
-                        if new_sentence.error_message: # If the error message itself has an error, just give up
-                            break
+                    error_response = "I can't find the right words at the moment."
+                    new_sentence = self.generate_sentence(SentenceContent(active_character, error_response, SentenceTypeEnum.SPEECH, True))
+                    blocking_queue.put(new_sentence)
+                    if new_sentence.error_message: # If the error message itself has an error, just give up
+                        break
                         
-                        if retries >= max_retries:
-                            logger.log(self.loglevel, f"Max retries reached ({retries}).")
-                            break
+                    if retries >= max_retries:
+                        logger.log(self.loglevel, f"Max retries reached ({retries}).")
+                        break
                         
-                        logger.log(self.loglevel, 'Retrying connection to API...')
-                        time.sleep(5)
+                    logger.log(self.loglevel, 'Retrying connection to API...')
+                    time.sleep(5)
 
-            except Exception as e:
-                utils.play_error_sound()
-                if isinstance(e, APIConnectionError):
-                    if (hasattr(e, 'code')) and (e.code in [401, 'invalid_api_key']): # incorrect API key
-                        logger.error(f"Invalid API key. Please ensure you have selected the right model for your service (OpenAI / OpenRouter) via the 'model' setting in MantellaSoftware/config.ini. If you are instead trying to connect to a local model, please ensure the service is running.")
-                    elif isinstance(e, UnboundLocalError):
-                        logger.error('No voice file generated for voice line. Please check your TTS service for errors. The reason for this error is often because a voice model could not be found.')
-                    else:
-                        logger.error(f"LLM API Error: {e}")
+        except Exception as e:
+            utils.play_error_sound()
+            if isinstance(e, APIConnectionError):
+                if (hasattr(e, 'code')) and (e.code in [401, 'invalid_api_key']): # incorrect API key
+                    logger.error(f"Invalid API key. Please ensure you have selected the right model for your service (OpenAI / OpenRouter) via the 'model' setting in MantellaSoftware/config.ini. If you are instead trying to connect to a local model, please ensure the service is running.")
+                elif isinstance(e, UnboundLocalError):
+                    logger.error('No voice file generated for voice line. Please check your TTS service for errors. The reason for this error is often because a voice model could not be found.')
                 else:
                     logger.error(f"LLM API Error: {e}")
-            finally:
-                # Handle any remaining content
-                if parsed_sentence:
-                    if not self.__config.narration_handling == NarrationHandlingEnum.CUT_NARRATIONS or parsed_sentence.sentence_type != SentenceTypeEnum.NARRATION:
-                        new_sentence = self.generate_sentence(parsed_sentence)
-                        blocking_queue.put(new_sentence)
+            else:
+                logger.error(f"LLM API Error: {e}")
+        finally:
+            # Handle any remaining content
+            if parsed_sentence:
+                if not self.__config.narration_handling == NarrationHandlingEnum.CUT_NARRATIONS or parsed_sentence.sentence_type != SentenceTypeEnum.NARRATION:
+                    new_sentence = self.generate_sentence(parsed_sentence)
+                    blocking_queue.put(new_sentence)
                 
-                if pending_sentence:
-                    if not self.__config.narration_handling == NarrationHandlingEnum.CUT_NARRATIONS or pending_sentence.sentence_type != SentenceTypeEnum.NARRATION:
-                        new_sentence = self.generate_sentence(pending_sentence)
-                        blocking_queue.put(new_sentence)
+            if pending_sentence:
+                if not self.__config.narration_handling == NarrationHandlingEnum.CUT_NARRATIONS or pending_sentence.sentence_type != SentenceTypeEnum.NARRATION:
+                    new_sentence = self.generate_sentence(pending_sentence)
+                    blocking_queue.put(new_sentence)
 
-                # An action keyword the LLM put at the very end ("... what you're after.\n\nInventory:") never becomes a sentence
-                # of its own, and was lost. Such actions, and those that wait for the NPC to finish speaking, are passed on last
-                try:
-                    actions_in_chain = [parser for parser in parser_chain if isinstance(parser, actions_parser)]
-                    remaining_text = accumulator.take_remaining_text()
-                    remaining_speech = remaining_text
-                    if actions_in_chain and remaining_text.strip() and ':' in remaining_text:
-                        remaining_speech, trailing_actions = actions_in_chain[0].find_actions_in_text(remaining_text)
-                        for action in trailing_actions:
-                            actions_in_chain[0].add_action(action, None, settings)
-                    # A last sentence without an ending (eg one that ends with a colon) was never spoken. It is, unless the
-                    # response was cut short on purpose (eg by the maximum number of sentences, or the player speaking)
-                    remaining_speech = remaining_speech.strip().rstrip(':;,').strip()
-                    if remaining_speech and re.search(r'\w', remaining_speech) and not settings.stop_generation:
-                        if remaining_speech[-1] not in '.!?…':
-                            remaining_speech += '.'
-                        if not self.__config.narration_handling == NarrationHandlingEnum.CUT_NARRATIONS or settings.sentence_type != SentenceTypeEnum.NARRATION:
-                            blocking_queue.put(self.generate_sentence(SentenceContent(settings.current_speaker, remaining_speech, settings.sentence_type, False)))
-                    if settings.deferred_actions:
-                        blocking_queue.put(Sentence(SentenceContent(settings.current_speaker, "", SentenceTypeEnum.SPEECH, True, list(settings.deferred_actions)), "", 0))
-                except Exception as e:
-                    logger.debug(f'Could not pass on the actions at the end of the response: {e}')
-                logger.log(23, f"Full raw response ({active_client.get_count_tokens(raw_response)} tokens): {raw_response.strip()}")
-                blocking_queue.is_more_to_come = False
-                # This sentence is required to make sure there is one in case the game is already waiting for it
-                # before the ChatManager realizes there is not another message coming from the LLM
-                blocking_queue.put(Sentence(SentenceContent(active_character,"",SentenceTypeEnum.SPEECH, True),"",0))
-                self.__is_generating = False
+            # An action keyword the LLM put at the very end ("... what you're after.\n\nInventory:") never becomes a sentence
+            # of its own, and was lost. Such actions, and those that wait for the NPC to finish speaking, are passed on last
+            try:
+                actions_in_chain = [parser for parser in parser_chain if isinstance(parser, actions_parser)]
+                remaining_text = accumulator.take_remaining_text()
+                remaining_speech = remaining_text
+                if actions_in_chain and remaining_text.strip() and ':' in remaining_text:
+                    remaining_speech, trailing_actions = actions_in_chain[0].find_actions_in_text(remaining_text)
+                    for action in trailing_actions:
+                        actions_in_chain[0].add_action(action, None, settings)
+                # A last sentence without an ending (eg one that ends with a colon) was never spoken. It is, unless the
+                # response was cut short on purpose (eg by the maximum number of sentences, or the player speaking)
+                remaining_speech = remaining_speech.strip().rstrip(':;,').strip()
+                if remaining_speech and re.search(r'\w', remaining_speech) and not settings.stop_generation:
+                    if remaining_speech[-1] not in '.!?…':
+                        remaining_speech += '.'
+                    if not self.__config.narration_handling == NarrationHandlingEnum.CUT_NARRATIONS or settings.sentence_type != SentenceTypeEnum.NARRATION:
+                        blocking_queue.put(self.generate_sentence(SentenceContent(settings.current_speaker, remaining_speech, settings.sentence_type, False)))
+                if settings.deferred_actions:
+                    blocking_queue.put(Sentence(SentenceContent(settings.current_speaker, "", SentenceTypeEnum.SPEECH, True, list(settings.deferred_actions)), "", 0))
+            except Exception as e:
+                logger.debug(f'Could not pass on the actions at the end of the response: {e}')
+            logger.log(23, f"Full raw response ({active_client.get_count_tokens(raw_response)} tokens): {raw_response.strip()}")
+            blocking_queue.is_more_to_come = False
+            # This sentence is required to make sure there is one in case the game is already waiting for it
+            # before the ChatManager realizes there is not another message coming from the LLM
+            blocking_queue.put(Sentence(SentenceContent(active_character,"",SentenceTypeEnum.SPEECH, True),"",0))
+            self.__is_generating = False

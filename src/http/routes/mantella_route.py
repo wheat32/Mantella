@@ -1,4 +1,6 @@
 import json
+import time
+import traceback
 from typing import Any, Hashable
 
 from threading import Lock, Thread
@@ -133,6 +135,25 @@ class mantella_route(routeable):
         self.__game.set_push_to_talk(enabled, key)
 
     def _handle_request(self, received_json: dict[str, Any] | None) -> dict[str, Any]:
+        """Processes a request of the game. An error while doing so is written to the log in full (it would otherwise only reach the
+        game as an unexplained HTTP error) and answered with a reply the game can act on"""
+        request_type = received_json.get(comm_consts.KEY_REQUESTTYPE) if isinstance(received_json, dict) else None
+        started = time.time()
+        logger.debug(f"Request from the game: {request_type}")
+        try:
+            reply = self.__process_request(received_json)
+            logger.debug(f"Reply to the game after {round(time.time() - started, 2)} seconds: {reply.get(comm_consts.KEY_REPLYTYPE)}")
+            return reply
+        except Exception as e:
+            logger.error(f"Mantella ran into an error while handling the request '{request_type}' of the game: {e}\n{traceback.format_exc()}")
+            if request_type == comm_consts.KEY_REQUESTTYPE_ENDCONVERSATION:
+                # the game has ended the conversation on its side already: nothing of it is kept open here either
+                if self.__game:
+                    self.__game.discard_conversation()
+                return {comm_consts.KEY_REPLYTYPE: comm_consts.KEY_REPLYTYPE_ENDCONVERSATION}
+            return self.error_message(f"Mantella error: {e}. See the Mantella log for details.")
+
+    def __process_request(self, received_json: dict[str, Any] | None) -> dict[str, Any]:
         # The game's requests are processed strictly one after the other. A request that is waiting for the player to speak
         # can hold things up indefinitely (with push-to-talk: until the key is pressed), so requests that end or (re)start
         # a conversation call that wait off instead of queueing behind it

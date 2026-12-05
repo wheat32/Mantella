@@ -14,6 +14,15 @@ constexpr float MAX_SEARCH_METERS = 50.0f;
 // A character knows what is theirs around their camp or home, also beyond the distance at which they notice objects in passing
 constexpr float MIN_SEARCH_METERS = 30.0f;
 constexpr std::int32_t SINGLE_ITEM = 1;
+constexpr std::int32_t NO_LIMIT = 0;
+
+// An item the player asked for, among those belonging to a character
+struct PermittedItem
+{
+    float distanceToPlayer;
+    RE::TESObjectREFR* reference;
+    std::string lowerName;
+};
 
 std::string ToLower(std::string text)
 {
@@ -182,7 +191,8 @@ std::vector<std::string> Get(RE::StaticFunctionTag*, RE::Actor* owner, float max
     return result;
 }
 
-std::int32_t AllowTaking(RE::StaticFunctionTag*, RE::Actor* owner, std::vector<std::string> itemNames, float maxDistanceMeters)
+std::int32_t AllowTaking(RE::StaticFunctionTag*, RE::Actor* owner, std::vector<std::string> itemNames, float maxDistanceMeters,
+                         std::int32_t maxPerItem)
 {
     RE::PlayerCharacter* player = RE::PlayerCharacter::GetSingleton();
     if (owner == nullptr || player == nullptr || itemNames.empty() == true)
@@ -197,21 +207,37 @@ std::int32_t AllowTaking(RE::StaticFunctionTag*, RE::Actor* owner, std::vector<s
     std::int32_t allowed = 0;
     try
     {
-        std::vector<RE::TESObjectREFR*> references;
+        RE::NiPoint3 playerPosition = player->GetPosition();
+        std::vector<PermittedItem> found;
         ForEachOwnedItem(owner, maxDistanceMeters, [&](RE::TESObjectREFR* reference, const std::string& name, float)
                          {
                              std::string lowerName = ToLower(name);
                              if (std::find(wanted.begin(), wanted.end(), lowerName) != wanted.end())
                              {
-                                 references.push_back(reference);
+                                 found.push_back({reference->GetPosition().GetDistance(playerPosition), reference, lowerName});
                              }
                          });
+        // With a limit, the items nearest to the player are the ones they may take
+        std::sort(found.begin(), found.end(), [](const PermittedItem& first, const PermittedItem& second)
+                  {
+                      return first.distanceToPlayer < second.distanceToPlayer;
+                  });
         // ownership is changed once the search is over, as changing it affects what the search finds
-        for (RE::TESObjectREFR* reference : references)
+        std::map<std::string, std::int32_t> allowedPerItem;
+        for (const PermittedItem& item : found)
         {
-            reference->SetOwner(player->GetActorBase());
-            allowed += GetItemCount(reference);
+            std::int32_t& allowedOfItem = allowedPerItem[item.lowerName];
+            if (maxPerItem > NO_LIMIT && allowedOfItem >= maxPerItem)
+            {
+                continue;
+            }
+            item.reference->SetOwner(player->GetActorBase());
+            std::int32_t count = GetItemCount(item.reference);
+            allowedOfItem += count;
+            allowed += count;
         }
+        std::string limit = maxPerItem > NO_LIMIT ? std::to_string(maxPerItem) + " of each" : "all";
+        SKSE::log::info("{} lets the player take {} item(s) ({} asked for)", owner->GetDisplayFullName(), allowed, limit);
     }
     catch (const std::exception& e)
     {

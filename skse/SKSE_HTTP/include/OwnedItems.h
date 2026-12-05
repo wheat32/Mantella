@@ -14,5 +14,6 @@ std::vector<std::string> Get(RE::StaticFunctionTag*, RE::Actor* owner, float max
 
 // Makes the player the owner of the owner's items within the given distance whose names are listed (without the count), so that
 // taking them is no longer stealing. Returns how many items the player may now take
-std::int32_t AllowTaking(RE::StaticFunctionTag*, RE::Actor* owner, std::vector<std::string> itemNames, float maxDistanceMeters);
+std::int32_t AllowTaking(RE::StaticFunctionTag*, RE::Actor* owner, std::vector<std::string> itemNames, float maxDistanceMeters,
+                         std::int32_t maxPerItem);
 } // namespace OwnedItems

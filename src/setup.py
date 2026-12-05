@@ -7,7 +7,6 @@ import src.utils as utils
 import pandas as pd
 import sys
 from src.config.config_loader import ConfigLoader
-from src.telemetry.telemetry import get_telemetry_manager
 from src.actions.function_manager import FunctionManager
 from src.ui.log_buffer import get_log_buffer, get_console_log_file, ConsoleLogFile
 from src.wine import to_host_path, is_running_under_wine, HostPathLogFilter
@@ -61,7 +60,6 @@ Conversation histories, config.ini, and logging.log available in:
         self.__keep_font_cache(self.config.save_folder)
 
         self.language_info = self._get_language_info(language_file, self.config.language)
-        self._setup_telemetry(self.config, mantella_version)
 
         return self.config, self.language_info
 
@@ -182,12 +180,3 @@ Conversation histories, config.ini, and logging.log available in:
         except:
             logging.error(f"Could not load language '{language}'. Please set a valid language in config.ini\n")
             return {}
-
-    def _setup_telemetry(self, config: ConfigLoader, version: str):
-        telemetry_manager = get_telemetry_manager()
-        enable_telemetry = getattr(config, 'enable_telemetry', False)
-        telemetry_manager.initialize(
-            config=config,
-            version=version,
-            enable_telemetry=enable_telemetry,
-        )

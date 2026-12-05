@@ -146,7 +146,9 @@ event OnPermitTakingActionReceived(Form speaker, Form conversationQuest, int arg
         owner = speaker as Actor
     endIf
     if owner
-        int allowed = SKSE_HTTP.AllowTakingOwnedItems(owner, itemNames, repository.objectNoticeDistance)
+        ; how many of each the player may take. 0: all of it
+        int amount = SKSE_HTTP.getInt(argumentsHandle, "amount", 0)
+        int allowed = SKSE_HTTP.AllowTakingOwnedItems(owner, itemNames, repository.objectNoticeDistance, amount)
         if allowed > 0
             Debug.Notification(owner.GetDisplayName() + " lets you take some of their things.")
         endIf

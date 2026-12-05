@@ -18,6 +18,10 @@
             "items": {
                 "type": "string"
             }
+        },
+        "amount": {
+            "type": "integer",
+            "description": "How many of each named belonging the player may take, eg 1 when you offer them one. Taking more than that is stealing. Leave out to let them take all of it."
         }
     },
     "required": [

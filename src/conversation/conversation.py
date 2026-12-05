@@ -5,8 +5,6 @@ import time
 from typing import Any
 from src.llm.ai_client import AIClient
 from src.llm.sentence_content import SentenceTypeEnum, SentenceContent
-from opentelemetry import context as OpenTelemetryContext
-from src.telemetry.telemetry import set_parent_context
 from src.characters_manager import Characters
 from src.conversation.conversation_log import conversation_log
 from src.conversation.npc_records import NpcRecords
@@ -71,6 +69,7 @@ class Conversation:
         self.__rememberer: Remembering = rememberer
         self.__llm_client = llm_client
         self.__has_already_ended: bool = False
+        self.__npc_spoke_in_response: bool = False # whether an NPC has said anything since the player last spoke
         self.__allow_mic_input: bool = True # this flag ensures mic input is disabled on conversation end
         self.__sentences: SentenceQueue = SentenceQueue()
         self.__generation_thread: Thread | None = None
@@ -164,7 +163,8 @@ class Conversation:
         
         # Check if this is an action-only sentence (no text, but has actions)
         if next_sentence and len(next_sentence.text.strip()) == 0 and len(next_sentence.actions) > 0:
-            if any(action.get('identifier') in actions_parser.AFTER_SPEECH_ACTIONS for action in next_sentence.actions if isinstance(action, dict)):
+            ends_conversation = {'identifier': comm_consts.ACTION_ENDCONVERSATION} in next_sentence.actions
+            if ends_conversation or any(action.get('identifier') in actions_parser.AFTER_SPEECH_ACTIONS for action in next_sentence.actions if isinstance(action, dict)):
                 # eg opening the NPC's inventory: only once their last line has been played, unless the player speaks first
                 while time.time() - self.last_sentence_start_time < self.last_sentence_audio_length:
                     if self.__interruption_enabled() and self.__stt.has_player_spoken:
@@ -193,12 +193,14 @@ class Conversation:
             self.__last_sentence_voice_duration = next_sentence.voice_line_duration
             self.last_sentence_start_time = time.time()
             self.__apply_action_effects(next_sentence)
+            self.__npc_spoke_in_response = True
             return comm_consts.KEY_REPLYTYPE_NPCTALK, next_sentence
         else:
             # Check if end conversation was requested via tool call
             if self.__output_manager.end_conversation_requested:
                 self.__output_manager.clear_end_conversation_requested()
-                self.initiate_end_sequence()
+                # An NPC that ends the conversation after speaking has said its farewell in its own words already
+                self.initiate_end_sequence(say_goodbye=not self.__npc_spoke_in_response)
                 return comm_consts.KEY_REPLYTYPE_NPCTALK, None
             #Ask the conversation type here, if we should end the conversation
             if self.__conversation_type.should_end(self.__context, self.__messages):
@@ -253,6 +255,11 @@ class Conversation:
                 elif identifier == comm_consts.ACTION_NPC_PERMITTAKING and npcs:
                     owned = npcs[0].get_custom_character_value(comm_consts.KEY_ACTOR_OWNEDITEMS)
                     arguments['items'] = self.match_owned_items(arguments.get('items'), owned if isinstance(owned, list) else [])
+                    amount = self.get_permitted_amount(arguments.get('amount'))
+                    if amount > 0:
+                        arguments['amount'] = amount
+                    else:
+                        arguments.pop('amount', None) # all of it
                     action['arguments'] = arguments
             for action in refused_actions:
                 sentence.actions.remove(action) # the game is not asked to carry it out
@@ -306,6 +313,14 @@ class Conversation:
         except Exception: # no game or character list to check against (eg in tests)
             pass
         return taken_names
+
+    @staticmethod
+    def get_permitted_amount(amount: Any) -> int:
+        """How many of each belonging an NPC lets the player take, as the LLM gave it. 0 for no limit"""
+        try:
+            return max(int(amount), 0) if not isinstance(amount, bool) else 0
+        except (TypeError, ValueError):
+            return 0
 
     @staticmethod
     def match_owned_items(requested: Any, owned: list[str]) -> list[str]:
@@ -403,6 +418,7 @@ class Conversation:
             return '', False, None # If there is no player in the conversation, exit here
         
         events_need_updating: bool = False
+        self.__npc_spoke_in_response = False
 
         with self.__generation_start_lock: #This lock makes sure no new generation by the LLM is started while we clear this
             self.__stop_generation() # Stop generation of additional sentences right now
@@ -636,8 +652,11 @@ class Conversation:
         return next_sentence
    
     @utils.time_it
-    def initiate_end_sequence(self):
+    def initiate_end_sequence(self, say_goodbye: bool = True):
         """Replaces all remaining sentences with a "goodbye" sentence that also prompts the game to request a stop to the conversation using an action
+
+        Args:
+            say_goodbye: If False, the game is asked to stop the conversation without the NPC saying the goodbye line
         """
         if not self.__has_already_ended:
             config = self.__context.config            
@@ -648,7 +667,10 @@ class Conversation:
                 self.__allow_mic_input = False
             # say goodbyes
             npc = self.__context.npcs_in_conversation.last_added_character
-            if npc:
+            if npc and not say_goodbye:
+                end_action = {'identifier': comm_consts.ACTION_ENDCONVERSATION}
+                self.__sentences.put(Sentence(SentenceContent(npc, "", SentenceTypeEnum.SPEECH, True, [end_action]), "", 0))
+            elif npc:
                 goodbye_sentence = self.__output_manager.generate_sentence(SentenceContent(npc, config.goodbye_npc_response, SentenceTypeEnum.SPEECH, True))
                 if goodbye_sentence:
                     goodbye_sentence.actions.append({'identifier': comm_consts.ACTION_ENDCONVERSATION})
@@ -716,10 +738,7 @@ class Conversation:
                 if self.context.config.advanced_actions_enabled and allow_tool_use:
                     tools = FunctionManager.generate_context_aware_tools(self.__context, self.__game)
                     self.__log_offered_tools(tools)
-                # Capture current OpenTelemetry context for the new thread
-                opentelemetry_context = OpenTelemetryContext.get_current()
                 def thread_target():
-                    set_parent_context(opentelemetry_context)
                     self.__output_manager.generate_response(self.__messages, self.__context.npcs_in_conversation, self.__sentences, self.context.config.actions, tools, self.__game)
                 self.__generation_thread = Thread(target=thread_target)
                 self.__generation_thread.start()

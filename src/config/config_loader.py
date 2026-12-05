@@ -405,10 +405,6 @@ LLM parameter list must be valid JSON""")
 LLM parameter list must be valid JSON""")
                 self.vision_llm_params = None
 
-            # Telemetry
-            self.enable_telemetry = self.__definitions.get_bool_value("enable_telemetry")
-            self.telemetry_otlp_endpoint = self.__definitions.get_string_value("telemetry_otlp_endpoint")
-            self.telemetry_protocol = self.__definitions.get_string_value("telemetry_protocol")
             
             # Actions
             # "Automatic": on for LLMs known to support tool calling
