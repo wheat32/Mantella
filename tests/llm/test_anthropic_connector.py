@@ -246,3 +246,19 @@ def test_get_model_id():
     assert AnthropicConnector.get_model_id('Claude Haiku 5.5 (claude-haiku-5-5) | Context: 1m') == 'claude-haiku-5-5'
     request = AnthropicConnector(None).build_request('Claude Haiku 5.5 (claude-haiku-5-5)', [{'role': 'user', 'content': 'Hi'}], {}, None, caching_enabled=False)
     assert request['model'] == 'claude-haiku-5-5'
+
+
+def test_describe_response():
+    message = SimpleNamespace(stop_reason='tool_use', content=[
+        SimpleNamespace(type='thinking'), SimpleNamespace(type='text', text='Help yourself.'), SimpleNamespace(type='tool_use', name='PermitTaking')])
+    assert AnthropicConnector.describe_response(message) == 'reasoning, text, tool call (PermitTaking), ended by tool_use'
+    assert AnthropicConnector.describe_response(SimpleNamespace(stop_reason='end_turn', content=[])) == 'nothing, ended by end_turn'
+
+
+def test_describe_request():
+    connector = AnthropicConnector(None)
+    tools = [{'type': 'function', 'function': {'name': 'PermitTaking', 'parameters': {'type': 'object', 'properties': {}}}}]
+    request = connector.build_request('claude-haiku-5-5', [{'role': 'system', 'content': 'You are Aranwe.'}, {'role': 'user', 'content': 'May I have a salmon?'}], {}, tools, caching_enabled=False)
+    description = AnthropicConnector.describe_request(request)
+    assert 'model claude-haiku-5-5' in description and '1 messages (last: user: text)' in description and description.endswith('tools: PermitTaking')
+    assert 'May I have a salmon' not in description
