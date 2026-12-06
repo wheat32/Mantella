@@ -82,6 +82,26 @@ class NpcRecords:
         self.__section('given_names')[str(ref_id)] = name
         self.__save()
 
+    # --- whose given name an NPC knows
+
+    def get_known_names(self, ref_id: Any) -> list[str]:
+        """The names other NPCs gave themselves that this NPC has learned (by being told, or by talking with them)"""
+        names = self.__section('known_names').get(str(ref_id))
+        return [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
+
+    def add_known_names(self, ref_ids: list[Any], names: list[str]) -> None:
+        """Notes that the NPCs have learned the names"""
+        has_changed = False
+        section = self.__section('known_names')
+        for ref_id in ref_ids:
+            known = self.get_known_names(ref_id)
+            new_names = [name for name in names if name and name not in known]
+            if new_names:
+                section[str(ref_id)] = known + new_names
+                has_changed = True
+        if has_changed:
+            self.__save()
+
     # --- NPCs traveling with the player
 
     def get_companion(self, ref_id: Any) -> dict[str, str] | None:

@@ -475,6 +475,131 @@ struct ShowSubtitle
     }
 };
 
+// Lines an NPC in the conversation says on their own (a warning, a remark, a taunt), outside the dialogue menu.
+// Mantella is told about them, so that the NPC knows what they just said. Being caught picking a pocket is reported too.
+class SpokenLineSink : public RE::BSTEventSink<RE::TESTopicInfoEvent>
+{
+public:
+    static SpokenLineSink* GetSingleton()
+    {
+        static SpokenLineSink singleton;
+        return &singleton;
+    }
+
+    static void Install()
+    {
+        RE::ScriptEventSourceHolder* holder = RE::ScriptEventSourceHolder::GetSingleton();
+        if (holder == nullptr)
+        {
+            logger::error("!!! SpokenLineSink::Install: no event source holder");
+            return;
+        }
+        holder->AddEventSink<RE::TESTopicInfoEvent>(GetSingleton());
+        logger::info("Listening for lines that NPCs say on their own.");
+    }
+
+    RE::BSEventNotifyControl ProcessEvent(const RE::TESTopicInfoEvent* a_event,
+                                          RE::BSTEventSource<RE::TESTopicInfoEvent>*) override
+    {
+        try
+        {
+            Handle(a_event);
+        }
+        catch (const std::exception& e)
+        {
+            logger::error("!!! SpokenLineSink: {}", e.what());
+        }
+        return RE::BSEventNotifyControl::kContinue;
+    }
+
+private:
+    static constexpr std::string_view MANTELLA_PLUGIN_FILE = "Mantella.esp";
+    static constexpr const char* DEFAULT_PLAYER_NAME = "the player";
+
+    static std::string GetPlayerName()
+    {
+        RE::PlayerCharacter* player = RE::PlayerCharacter::GetSingleton();
+        if (player != nullptr && player->GetActorBase() != nullptr)
+        {
+            const char* name = player->GetActorBase()->GetName();
+            if (name != nullptr && name[0] != '\0')
+            {
+                return name;
+            }
+        }
+        return DEFAULT_PLAYER_NAME;
+    }
+
+    static void Handle(const RE::TESTopicInfoEvent* a_event)
+    {
+        if (a_event == nullptr || a_event->type != RE::TESTopicInfoEvent::TopicInfoEventType::kTopicBegin)
+        {
+            return;
+        }
+        RE::TESObjectREFR* speaker = a_event->speakerRef.get();
+        if (speaker == nullptr || speaker == RE::PlayerCharacter::GetSingleton())
+        {
+            return;
+        }
+        RE::Actor* actor = speaker->As<RE::Actor>();
+        if (actor == nullptr || MantellaDialogueTracker::IsActorInConversation(actor) == false)
+        {
+            return;
+        }
+        RE::TESTopicInfo* topicInfo = RE::TESForm::LookupByID<RE::TESTopicInfo>(a_event->topicInfoFormID);
+        if (topicInfo == nullptr || topicInfo->parentTopic == nullptr)
+        {
+            return;
+        }
+        // What Mantella itself has the NPC say is already known to it
+        const RE::TESFile* file = topicInfo->GetFile(0);
+        if (file != nullptr && file->GetFilename() == MANTELLA_PLUGIN_FILE)
+        {
+            return;
+        }
+
+        const std::string npcName = actor->GetDisplayFullName();
+        const std::string playerName = GetPlayerName();
+        const RE::DIALOGUE_DATA::Subtype subtype = topicInfo->parentTopic->data.subtype.get();
+        if (subtype == RE::DIALOGUE_DATA::Subtype::kPickpocketNPC || subtype == RE::DIALOGUE_DATA::Subtype::kPickpocketCombat)
+        {
+            MantellaPapyrusInterface::AddMantellaEvent(npcName + " caught " + playerName + " trying to pick their pocket.");
+            logger::info("{} caught the player picking their pocket", npcName);
+        }
+
+        if (IsEnabled() == false)
+        {
+            return;
+        }
+        // An answer to a topic the player picked is reported together with that topic (see ShowSubtitle)
+        RE::UI* ui = RE::UI::GetSingleton();
+        if (ui != nullptr && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME) == true)
+        {
+            return;
+        }
+        std::string line;
+        RE::DialogueItem item = topicInfo->GetDialogueData(actor);
+        for (RE::DialogueResponse* response : item.responses)
+        {
+            if (response != nullptr && response->text.empty() == false)
+            {
+                line += (line.empty() ? "" : " ") + std::string(response->text.c_str());
+            }
+        }
+        if (line.empty() == true)
+        {
+            return;
+        }
+        std::string reason;
+        if (subtype == RE::DIALOGUE_DATA::Subtype::kPickpocketTopic)
+        {
+            reason = " (a warning to " + playerName + ", who is crouched close to them as if to pick their pocket)";
+        }
+        MantellaPapyrusInterface::AddMantellaEvent(npcName + " said aloud" + reason + ": \"" + line + "\"");
+        logger::info("({}) said on their own: {}", npcName, line);
+    }
+};
+
 } // namespace Hooks
 
 #pragma region Serialization
@@ -629,6 +754,7 @@ void OnSKSEMessage(SKSE::MessagingInterface::Message* a_msg)
     if (a_msg->type == SKSE::MessagingInterface::kDataLoaded)
     {
         Hooks::MantellaDialogueTracker::Setup();
+        Hooks::SpokenLineSink::Install();
     }
     if (a_msg->type == SKSE::MessagingInterface::kPostLoad)
     {

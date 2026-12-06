@@ -249,6 +249,7 @@ Event OnPlayerLoadGame()
     ; Key registrations can get lost (eg when two options shared a key and one of them was changed): they are renewed on every load
     repository.RegisterAllHotkeys()
     ; Before anything is sent to Mantella: a conversation that was open in Mantella belongs to the game that was left
+    _itemsPickpocketedSeen = Game.QueryStat("Items Pickpocketed")
     repository.StartNewPlaySession()
     If(conversation.IsRunning())
         conversation.EndConversation()
@@ -445,7 +446,31 @@ Actor Function GetParticipantOwning(Form item)
     return None
 EndFunction
 
+; How many items the player had pickpocketed when this was last looked at: an item that arrives while the count went up was pickpocketed
+int _itemsPickpocketedSeen = 0
+
+; True if the item the player just received was taken out of someone's pocket
+bool Function WasJustPickpocketed()
+    int itemsPickpocketed = Game.QueryStat("Items Pickpocketed")
+    bool wasPickpocketed = itemsPickpocketed > _itemsPickpocketedSeen
+    _itemsPickpocketedSeen = itemsPickpocketed
+    return wasPickpocketed
+EndFunction
+
 Event OnItemAdded(Form akBaseItem, int aiItemCount, ObjectReference akItemReference, ObjectReference akSourceContainer)
+    Actor victim = akSourceContainer as Actor
+    if WasJustPickpocketed() && victim && !victim.IsDead()
+        ; Nobody saw it, or the player would have been caught: the victim only finds out once they look for what is gone
+        if conversation.IsRunning() && conversation.IsActorInConversation(victim)
+            string stolenItem = akBaseItem.GetName()
+            if aiItemCount > 1
+                stolenItem = aiItemCount + " " + stolenItem
+            endIf
+            string victimName = victim.GetDisplayName()
+            AddIngameEventToConversation(getPlayerName() + " picked " + victimName + "'s pocket and took " + stolenItem + ". Nobody noticed. " + victimName + " does not know it yet and does not act as if they did: they only find out that it is gone when they look for it or are asked about it. They did not see who took it, but may well suspect whoever was close to them or asks about it.")
+        endIf
+        return
+    endIf
     if repository.playerTrackingOnItemAdded
         string itemName = akBaseItem.GetName()
         string itemCount = ""

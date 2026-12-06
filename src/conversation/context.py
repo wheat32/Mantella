@@ -216,6 +216,9 @@ class Context:
                 self.__ingame_events.append(weather)
             self.__weather = weather
 
+        if npcs_nearby:
+            npcs_nearby = self.__hide_unknown_given_names(npcs_nearby)
+
         # Update nearby NPCs in the Characters manager (only when game sends new data)
         if npcs_nearby is not None:
             self.__npcs_in_conversation.set_nearby_npcs(npcs_nearby)
@@ -265,6 +268,9 @@ class Context:
                 self.__ingame_events.append(f"{name} is now in combat!")
             else:
                 self.__ingame_events.append(f"{name} is no longer in combat.")
+        activity_event = self.get_activity_change_event('The player' if npc.is_player_character else npc.name, self.get_activity(current_stats), self.get_activity(npc))
+        if activity_event:
+            self.__ingame_events.append(activity_event)
         if not npc.is_player_character:
             objects_event = self.get_nearby_objects_change_event(npc.name, self.get_nearby_objects(current_stats), self.get_nearby_objects(npc))
             if objects_event:
@@ -416,6 +422,9 @@ class Context:
                                                                                character.get_custom_character_value(communication_constants.KEY_ACTOR_CARRIESNOTHING))
                 if notable_items_description:
                     equipment_descriptions.append(notable_items_description)
+                activity = self.get_activity(character)
+                if activity:
+                    equipment_descriptions.append(f"{character.name} is currently {activity}.")
                 equipment_descriptions.append(self.get_nearby_objects_description(character.name, self.get_nearby_objects(character)))
                 equipment_descriptions.append(self.get_owned_items_description(character.name, character.get_custom_character_value(communication_constants.KEY_ACTOR_OWNEDITEMS), self.__can_permit_taking()))
         return " ".join(description for description in equipment_descriptions if description)
@@ -455,6 +464,56 @@ class Context:
         if destination and location and (destination.lower() in location.lower() or location.lower() in destination.lower()):
             note += f" They have now reached {destination}."
         return note
+
+    def __hide_unknown_given_names(self, npcs_nearby: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Nearby characters that go by a name they gave themselves (see TellName) are only listed under it if someone in the
+        conversation has met them. Otherwise they are listed under the game's name for them (eg "Fisherman")"""
+        try:
+            if not any(npc.get('base_name') and npc.get('base_name') != npc.get('name') for npc in npcs_nearby):
+                return npcs_nearby
+            given_names = NpcRecords(conversation_log.game_path, self.__world_id).get_given_names()
+            non_player_chars = self.__npcs_in_conversation.get_non_player_characters()
+            records = NpcRecords(conversation_log.game_path, self.__world_id)
+            met_names = [character.name for character in self.__npcs_in_conversation.get_all_characters()]
+            # whoever talks with someone that goes by a given name learns it
+            records.add_known_names([character.ref_id for character in non_player_chars], [name for name in met_names if name in given_names])
+            for character in non_player_chars:
+                met_names += records.get_known_names(character.ref_id)
+            memories = self.__rememberer.get_prompt_text(non_player_chars, self.__world_id) if non_player_chars else ''
+            return self.get_nearby_npcs_as_known(npcs_nearby, given_names, memories, met_names)
+        except Exception as e:
+            logger.warning(f'Could not check which nearby characters are known by name: {e}')
+            return npcs_nearby
+
+    @staticmethod
+    def get_nearby_npcs_as_known(npcs_nearby: list[dict[str, Any]], given_names: list[str], memories: str, met_names: list[str]) -> list[dict[str, Any]]:
+        """Replaces the name a nearby character gave themselves with the game's name for them, unless the name appears in the
+        memories of those in the conversation or belongs to someone in it"""
+        result = []
+        for npc in npcs_nearby:
+            name, base_name = npc.get('name'), npc.get('base_name')
+            is_given_name = isinstance(name, str) and isinstance(base_name, str) and base_name.strip() and base_name != name and name in given_names
+            if is_given_name and name not in met_names and not re.search(r'\b' + re.escape(name) + r'\b', memories or ''):
+                npc = {**npc, 'name': base_name.strip()}
+            result.append(npc)
+        return result
+
+    @staticmethod
+    def get_activity(character: Character) -> str | None:
+        """What a character is busy with as reported by the game (eg "mining with a pickaxe"), '' if nothing in particular. None if the game did not say"""
+        activity = character.get_custom_character_value(communication_constants.KEY_ACTOR_ACTIVITY)
+        if not isinstance(activity, str):
+            return None
+        return activity.strip()
+
+    @staticmethod
+    def get_activity_change_event(name: str, old_activity: str | None, new_activity: str | None) -> str:
+        """An event telling the NPCs that a character started or stopped doing something (eg mining, sitting down)"""
+        if old_activity is None or new_activity is None or old_activity == new_activity:
+            return ''
+        if new_activity:
+            return f"{name} is now {new_activity}."
+        return f"{name} is no longer {old_activity}."
 
     @staticmethod
     def get_nearby_objects(npc: Character) -> list[str] | None:

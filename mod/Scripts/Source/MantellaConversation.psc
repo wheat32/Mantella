@@ -623,6 +623,15 @@ Actor function GetActorByName(string actorName)
             endIf
             i += 1
         EndWhile
+        ; Someone whose own name the NPCs do not know is referred to by the game's name for them (eg "Fisherman")
+        i = 0
+        While i < _cachedNearbyActors.Length
+            Actor namelessActor = _cachedNearbyActors[i]
+            if namelessActor != None && namelessActor.GetLeveledActorBase() && namelessActor.GetLeveledActorBase().GetName() == actorName
+                return namelessActor
+            endIf
+            i += 1
+        EndWhile
     endIf
     
     ; Not found in conversation or nearby - return None
@@ -734,6 +743,7 @@ function sendRequestForPlayerInput(string playerInput, bool updateContext)
         if repository.targetTrackingAngerState ; only the anger state of the NPCs is updated by UpdateNpcsInConversationArray()
             UpdateNpcsInConversationArray()
         endIf
+        UpdateActivities()
         SKSE_HTTP.setNestedDictionariesArray(handle, mConsts.KEY_ACTORS, _actorHandles)
 
         if updateContext ; if context has not been refreshed recently
@@ -1275,9 +1285,76 @@ int function buildActorSetting(Actor actorToBuild)
             endIf
         EndIf
     EndIf
+    ; what they are busy with (mining, chopping wood, sleeping, ...), so that they know it themselves
+    SKSE_HTTP.setString(customActorValuesHandle, "mantella_actor_activity", GetActivity(actorToBuild))
     SKSE_HTTP.setNestedDictionary(handle, mConsts.KEY_ACTOR_CUSTOMVALUES, customActorValuesHandle)
     return handle
 endFunction
+
+; What an actor is busy with, worded to follow "<name> is currently ". "" if nothing in particular
+string Function GetActivity(Actor target)
+    if !target
+        return ""
+    endIf
+    if target.IsOnMount()
+        return "riding a mount"
+    endIf
+    if target.GetSleepState() >= 3
+        return "asleep"
+    endIf
+    ObjectReference furnitureRef = target.GetFurnitureReference()
+    if !furnitureRef
+        return ""
+    endIf
+    Form furnitureBase = furnitureRef.GetBaseObject()
+    if !furnitureBase
+        return ""
+    endIf
+    if furnitureBase.HasKeywordString("isPickaxeFloor") || furnitureBase.HasKeywordString("isPickaxeWall") || furnitureBase.HasKeywordString("isPickaxeTable")
+        return "mining with a pickaxe"
+    elseIf furnitureBase.HasKeywordString("FurnitureWoodChoppingBlock")
+        return "chopping wood"
+    elseIf furnitureBase.HasKeywordString("FurnitureResourceObjectSawmill")
+        return "working at a sawmill"
+    elseIf furnitureBase.HasKeywordString("isGrainMill")
+        return "working at a grain mill"
+    elseIf furnitureBase.HasKeywordString("CraftingSmithingForge")
+        return "working at a forge"
+    elseIf furnitureBase.HasKeywordString("CraftingSmithingArmorTable")
+        return "working at a workbench"
+    elseIf furnitureBase.HasKeywordString("CraftingSmithingSharpeningWheel")
+        return "sharpening a blade at a grindstone"
+    elseIf furnitureBase.HasKeywordString("CraftingSmelter")
+        return "working at a smelter"
+    elseIf furnitureBase.HasKeywordString("CraftingTanningRack")
+        return "working at a tanning rack"
+    elseIf furnitureBase.HasKeywordString("CraftingCookpot")
+        return "cooking"
+    elseIf furnitureBase.HasKeywordString("isAlchemy")
+        return "working at an alchemy lab"
+    elseIf furnitureBase.HasKeywordString("isEnchanting")
+        return "working at an arcane enchanter"
+    elseIf furnitureBase.HasKeywordString("FurnitureBedRoll")
+        return "lying in a bed"
+    endIf
+    string furnitureName = furnitureBase.GetName()
+    if furnitureName != "" && furnitureName != "This should not be visible" ; the name of invisible furniture markers
+        return "using the " + furnitureName
+    endIf
+    return ""
+EndFunction
+
+; Refreshes what each participant is busy with in the data that is sent to Mantella
+Function UpdateActivities()
+    int i = 0
+    While i < Participants.GetSize() && i < _actorHandles.Length
+        int customActorValuesHandle = SKSE_HTTP.getNestedDictionary(_actorHandles[i], mConsts.KEY_ACTOR_CUSTOMVALUES)
+        if customActorValuesHandle
+            SKSE_HTTP.setString(customActorValuesHandle, "mantella_actor_activity", GetActivity(Participants.GetAt(i) as Actor))
+        endIf
+        i += 1
+    EndWhile
+EndFunction
 
 ; The notable things an NPC carries, for them to possibly bring up in conversation: a lot of gold, notes and maps, keys,
 ; valuable items and books. What they wear and wield is left out, as that is described with their equipment
@@ -1405,6 +1482,11 @@ int[] function BuildNearbyActorsContext()
             if isInSight || IsActorAudible(nearbyActor, distanceInMeters)
                 int actorHandle = SKSE_HTTP.createDictionary()
                 SKSE_HTTP.setString(actorHandle, "name", nearbyActor.GetDisplayName())
+                ; the game's own name for them (eg "Fisherman"): someone who never met them does not know the name they go by
+                ActorBase nearbyBase = nearbyActor.GetLeveledActorBase()
+                if nearbyBase
+                    SKSE_HTTP.setString(actorHandle, "base_name", nearbyBase.GetName())
+                endIf
                 SKSE_HTTP.setFloat(actorHandle, "distance", distanceInMeters)
                 SKSE_HTTP.setBool(actorHandle, "heard_only", !isInSight)
                 nearbyActorHandles[handleIndex] = actorHandle
