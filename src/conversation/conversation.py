@@ -297,6 +297,8 @@ class Conversation:
             logger.log(23, f"{old_name} is not renamed to '{new_name}': someone else is already called {clash}")
             return False
         records.set_given_name(npc.ref_id, new_name)
+        # everyone who hears the name knows it from now on, also when they see its bearer from afar another day
+        records.add_known_names([character.ref_id for character in self.__context.npcs_in_conversation.get_all_characters() if character is not npc and not character.is_player_character], [new_name])
         records.move_memories(npc.ref_id, old_name, new_name)
         if self.__context.npcs_in_conversation.rename_character(old_name, new_name):
             self.__context.add_ingame_event(f"From now on, {old_name} is called {new_name}.")
@@ -662,6 +664,14 @@ class Conversation:
                 self.__last_npc_speaker_name = next_sentence.speaker.name
         return next_sentence
    
+    @staticmethod
+    def with_end_punctuation(text: str) -> str:
+        """A line set in the settings without punctuation at its end (eg "Safe travels") gets a period, so that its subtitle reads as a sentence"""
+        text = text.strip()
+        if text and text[-1].isalnum():
+            return text + '.'
+        return text
+
     @utils.time_it
     def initiate_end_sequence(self, say_goodbye: bool = True):
         """Replaces all remaining sentences with a "goodbye" sentence that also prompts the game to request a stop to the conversation using an action
@@ -682,7 +692,7 @@ class Conversation:
                 end_action = {'identifier': comm_consts.ACTION_ENDCONVERSATION}
                 self.__sentences.put(Sentence(SentenceContent(npc, "", SentenceTypeEnum.SPEECH, True, [end_action]), "", 0))
             elif npc:
-                goodbye_sentence = self.__output_manager.generate_sentence(SentenceContent(npc, config.goodbye_npc_response, SentenceTypeEnum.SPEECH, True))
+                goodbye_sentence = self.__output_manager.generate_sentence(SentenceContent(npc, self.with_end_punctuation(config.goodbye_npc_response), SentenceTypeEnum.SPEECH, True))
                 if goodbye_sentence:
                     goodbye_sentence.actions.append({'identifier': comm_consts.ACTION_ENDCONVERSATION})
                     self.__sentences.put(goodbye_sentence)
@@ -776,7 +786,7 @@ class Conversation:
             self.__stop_generation()
             self.__sentences.clear()            
             # say goodbye
-            goodbye_sentence = self.__output_manager.generate_sentence(SentenceContent(npc, self.__context.config.goodbye_npc_response, SentenceTypeEnum.SPEECH, False))
+            goodbye_sentence = self.__output_manager.generate_sentence(SentenceContent(npc, self.with_end_punctuation(self.__context.config.goodbye_npc_response), SentenceTypeEnum.SPEECH, False))
             if goodbye_sentence:
                 goodbye_sentence.actions.append({'identifier':comm_consts.ACTION_REMOVECHARACTER})
                 self.__sentences.put(goodbye_sentence)        

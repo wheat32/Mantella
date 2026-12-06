@@ -1011,7 +1011,7 @@ def test_npc_that_ends_the_conversation_after_speaking_says_no_second_goodbye(de
 
     conversation.initiate_end_sequence()
     sentence = queue.get_next_sentence()
-    assert spoken == [conversation.context.config.goodbye_npc_response]
+    assert spoken == [conversation.context.config.goodbye_npc_response + '.']
     assert sentence.actions == [{'identifier': _consts.ACTION_ENDCONVERSATION}]
 
 
@@ -1118,3 +1118,53 @@ def test_player_ending_the_conversation_from_the_game_gets_a_spoken_goodbye(defa
 
     default_game_manager.continue_conversation({_consts.KEY_CONTINUECONVERSATION_SAYGOODBYE: True})
     assert calls == ['goodbye']
+
+
+def test_activity_of_a_character_and_its_changes():
+    from src.conversation.context import Context
+    def character(values):
+        return _Namespace(get_custom_character_value=lambda key: (values or {}).get(key))
+    assert Context.get_activity(character({_consts.KEY_ACTOR_ACTIVITY: ' mining with a pickaxe '})) == 'mining with a pickaxe'
+    assert Context.get_activity(character({_consts.KEY_ACTOR_ACTIVITY: ''})) == ''
+    # an older version of the mod does not say what a character is doing
+    assert Context.get_activity(character(None)) is None
+
+    assert Context.get_activity_change_event('Vigilant', '', 'mining with a pickaxe') == 'Vigilant is now mining with a pickaxe.'
+    assert Context.get_activity_change_event('Vigilant', 'mining with a pickaxe', '') == 'Vigilant is no longer mining with a pickaxe.'
+    assert Context.get_activity_change_event('Vigilant', 'cooking', 'cooking') == ''
+    assert Context.get_activity_change_event('Vigilant', None, 'cooking') == ''
+    assert Context.get_activity_change_event('Vigilant', 'cooking', None) == ''
+
+
+def test_nearby_character_is_only_named_by_those_who_met_them():
+    from src.conversation.context import Context
+    nearby = [{'name': 'Aranwe', 'base_name': 'Fisherman', 'distance': 12.0}, {'name': 'wolf', 'base_name': 'wolf'}, {'name': 'Lydia'}]
+    names = lambda result: [npc['name'] for npc in result]
+
+    # a stranger sees a fisherman, not Aranwe
+    assert names(Context.get_nearby_npcs_as_known(nearby, ['Aranwe', 'Brynja'], 'came upon the hunter Brynja', ['Nick', 'Vigilant of Stendarr'])) == ['Fisherman', 'wolf', 'Lydia']
+    # someone who remembers her, or talked with her in this conversation, knows her name
+    assert names(Context.get_nearby_npcs_as_known(nearby, ['Aranwe'], 'Aranwe sold them a salmon.', [])) == ['Aranwe', 'wolf', 'Lydia']
+    assert names(Context.get_nearby_npcs_as_known(nearby, ['Aranwe'], '', ['Aranwe'])) == ['Aranwe', 'wolf', 'Lydia']
+    # a name that is not one an NPC gave themselves is left alone (eg a mod renamed them), and the list sent by the game is not changed
+    assert names(Context.get_nearby_npcs_as_known(nearby, [], '', [])) == ['Aranwe', 'wolf', 'Lydia']
+    assert nearby[0]['name'] == 'Aranwe'
+
+
+def test_line_from_the_settings_ends_like_a_sentence():
+    assert _Conversation.with_end_punctuation('Safe travels') == 'Safe travels.'
+    assert _Conversation.with_end_punctuation(' Safe travels! ') == 'Safe travels!'
+    assert _Conversation.with_end_punctuation('Farewell...') == 'Farewell...'
+    assert _Conversation.with_end_punctuation('') == ''
+
+
+def test_npc_keeps_the_names_they_were_told(tmp_path):
+    from src.conversation.npc_records import NpcRecords
+    records = NpcRecords(str(tmp_path), 'Nick1')
+    assert records.get_known_names('000FFC') == []
+    records.add_known_names(['000FFC', '0A1B2C'], ['Brynja'])
+    records.add_known_names(['000FFC'], ['Brynja', 'Aranwe', ''])
+    # read again from the file, as the next conversation does
+    records = NpcRecords(str(tmp_path), 'Nick1')
+    assert records.get_known_names('000FFC') == ['Brynja', 'Aranwe']
+    assert records.get_known_names('0A1B2C') == ['Brynja']

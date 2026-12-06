@@ -1,7 +1,7 @@
 {
     "identifier": "mantella_npc_givedirections",
     "name": "CheckDirections",
-    "description": "Returns directions on how to reach a specified location.",
+    "description": "Find out which way a place lies from here and how far it is. You do not know this without checking, so always use this before you tell anyone the direction or distance to a place, and say only what it returns. Never guess a direction.",
     "note": "NPCs can sometimes choose incompatible locations to check directions to. Known locations are an exhaustive list of game locations that have a map marker.",
     "key": "CheckDirections",
     "parameters": {
